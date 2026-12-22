@@ -38,8 +38,8 @@ class PickRecording(unittest.TestCase):
         self.assertIsNone(mb.pick_recording([rec("x", "Other", []), rec("y", "Star Song", [], score=80)], "Star Song"))
 
     def test_album_key(self):
-        self.assertEqual(mb.album_key("First Album (Bonus Edition)"), mb.album_key("First Album"))
-        self.assertEqual(mb.album_key("Tune - Single"), "tune")
+        self.assertEqual(mb.album_key("Meteora (Bonus Edition)"), mb.album_key("Meteora"))
+        self.assertEqual(mb.album_key("Rise - Single"), "rise")
         self.assertEqual(mb.album_key("Чёрный"), mb.album_key("черный"))
         self.assertNotEqual(mb.album_key("Live at Wembley"), mb.album_key("Wembley"))
 
@@ -109,22 +109,22 @@ class Matching(unittest.TestCase):
         self.assertNotIn('"', calls[0][1])
 
     def test_feat_in_title(self):
-        recs = [{"id": "R2", "score": 100, "title": "Fast Song", "releases": [{"title": "Debut"}]}]
-        used, _ = self.run_fetch("track", "Fast Song (feat. Guest Two)", "Lead", None,
+        recs = [{"id": "R2", "score": 100, "title": "Shake", "releases": [{"title": "Debut"}]}]
+        used, _ = self.run_fetch("track", "Shake (feat. Guest Two)", "Lead", None,
                                  lambda p, q: {"recordings": recs} if p == "recording" else {"id": "R2"})
         self.assertEqual(used, "R2")
 
     def test_guest_in_title_picks_that_version(self):
-        one = {"id": "B", "score": 100, "title": "Fast Song", "releases": [{"title": "Fast Song"}],
+        one = {"id": "B", "score": 100, "title": "Shake", "releases": [{"title": "Shake"}],
                  "artist-credit": [{"name": "Lead"}, {"name": "Guest One"}]}
-        two = {"id": "T", "score": 100, "title": "Fast Song", "releases": [{"title": "Fast Song"}],
+        two = {"id": "T", "score": 100, "title": "Shake", "releases": [{"title": "Shake"}],
                  "artist-credit": [{"name": "Lead"}, {"name": "Guest Two"}]}
-        self.assertEqual(mb.pick_recording([one, two], "Fast Song (feat. Guest Two)",
-                                           "Fast Song (feat. Guest Two) - Single"), "T")
+        self.assertEqual(mb.pick_recording([one, two], "Shake (feat. Guest Two)",
+                                           "Shake (feat. Guest Two) - Single"), "T")
 
     def test_namesake_artists_resolved_by_top_track(self):
-        a = {"id": "E-other", "name": "Namesake", "sort-name": "Namesake"}
-        b = {"id": "E-band", "name": "Namesake", "sort-name": "Namesake"}
+        a = {"id": "E-other", "name": "Echo", "sort-name": "Echo"}
+        b = {"id": "E-band", "name": "Echo", "sort-name": "Echo"}
 
         def answers(p, q):
             if p == "artist":
@@ -133,7 +133,7 @@ class Matching(unittest.TestCase):
                 return {"recordings": [{"title": "Known Hit"}]} if "E-band" in q["query"] else {"recordings": []}
             return {"id": "E-band"}
         with mock.patch.object(mb, "_top_tracks", lambda artist, n: ["Known Hit"]):
-            used, _ = self.run_fetch("artist", "Namesake", "", None, answers)
+            used, _ = self.run_fetch("artist", "Echo", "", None, answers)
         self.assertEqual(used, "E-band")
 
     def test_track_from_album_tracklist_needs_no_search(self):
@@ -158,9 +158,9 @@ class Matching(unittest.TestCase):
 
 
 class Base(unittest.TestCase):
-    ROWS = [(1000, "Artist A", "Greatest Hits", "Short Song"), (990, "Artist A", "Greatest Hits", "Short Song"),
-            (980, "Artist A", "Second Album", "Short Song"), (970, "Artist A", "Greatest Hits", "Loud Song"),
-            (960, "Artist A", "", "Long Song"), (950, "Artist A", "", "Slow Song")]
+    ROWS = [(1000, "Artist A", "Greatest Hits", "Hero"), (990, "Artist A", "Greatest Hits", "Hero"),
+            (980, "Artist A", "Awake", "Hero"), (970, "Artist A", "Greatest Hits", "Monster"),
+            (960, "Artist A", "", "Awake and Alive"), (950, "Artist A", "", "Lucy")]
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="foundfm-test-"))
@@ -213,24 +213,24 @@ class Compilations(Base):
         self.store_mb("album", al["Greatest Hits"], {"title": "Greatest Hits",
                                                        "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}})
         tr = self.ids("tracks")
-        self.store_mb("track", tr["Loud Song"], {"title": "Loud Song", "releases": [
+        self.store_mb("track", tr["Monster"], {"title": "Monster", "releases": [
             {"title": "Greatest Hits", "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}},
-            {"title": "Loud Song", "release-group": {"primary-type": "Single", "secondary-types": [], "first-release-date": "2009"}},
-            {"title": "Second Album", "release-group": {"title": "Second Album", "primary-type": "Album", "secondary-types": [], "first-release-date": "2009-01-02"}}]})
+            {"title": "Monster", "release-group": {"primary-type": "Single", "secondary-types": [], "first-release-date": "2009"}},
+            {"title": "Awake", "release-group": {"title": "Awake", "primary-type": "Album", "secondary-types": [], "first-release-date": "2009-08-25"}}]})
         c = db.connect()
         q = admin.compilations(c, {})
         got = {i["track"]: (i["n"], i["suggestion"] and (i["suggestion"]["album"], i["suggestion"]["source"])) for i in q["items"]}
-        self.assertEqual(got["Short Song"], (2, ("Second Album", "other scrobbles of this track")))
-        self.assertEqual(got["Loud Song"], (1, ("Second Album", "MusicBrainz: original release")))  # Album beats the Single
-        ops = admin.to_ops(c, [{"type": "set_album", "tracks": [tr["Short Song"]], "album_id": al["Second Album"],
+        self.assertEqual(got["Hero"], (2, ("Awake", "other scrobbles of this track")))
+        self.assertEqual(got["Monster"], (1, ("Awake", "MusicBrainz: original release")))  # Album beats the Single
+        ops = admin.to_ops(c, [{"type": "set_album", "tracks": [tr["Hero"]], "album_id": al["Awake"],
                                 "from_album_id": al["Greatest Hits"]}])
         c.close()
         self.build([{"id": 1, "type": ops[0][0], "payload": ops[0][1]}])
         c = sqlite3.connect(db.DB_PATH)
         rows = c.execute("SELECT al.name, COUNT(*) FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
-                         "LEFT JOIN albums al ON al.id = s.album_id WHERE t.name = 'Short Song' GROUP BY al.name").fetchall()
+                         "LEFT JOIN albums al ON al.id = s.album_id WHERE t.name = 'Hero' GROUP BY al.name").fetchall()
         c.close()
-        self.assertEqual(rows, [("Second Album", 3)])
+        self.assertEqual(rows, [("Awake", 3)])
 
     def test_no_compilations_known(self):
         self.build()
@@ -242,8 +242,8 @@ class Compilations(Base):
 class MbMissing(Base):
     def test_every_kind_lists(self):
         self.build()
-        ids = {"artist": self.ids("artists")["Artist A"], "album": self.ids("albums")["Second Album"],
-               "track": self.ids("tracks")["Short Song"]}
+        ids = {"artist": self.ids("artists")["Artist A"], "album": self.ids("albums")["Awake"],
+               "track": self.ids("tracks")["Hero"]}
         for kind, lid in ids.items():
             self.store_mb(kind, lid, None)
         c = db.connect()
@@ -289,23 +289,23 @@ class ExternalVotes(Base):
     def test_two_sources_agree_is_strong_one_is_not(self):
         self.build()
         tr = self.ids("tracks")
-        self.put_hit(tr["Long Song"], "deezer", "Second Album (Deluxe Edition)")
-        self.put_hit(tr["Long Song"], "itunes", "Second Album")
-        self.put_hit(tr["Slow Song"], "itunes", "Second Album")
+        self.put_hit(tr["Awake and Alive"], "deezer", "Awake (Deluxe Edition)")
+        self.put_hit(tr["Awake and Alive"], "itunes", "Awake")
+        self.put_hit(tr["Lucy"], "itunes", "Awake")
         c = db.connect()
         rows = {r["track"]: r["suggestion"] for r in admin._suggestion_rows(c)}
-        self.assertEqual(rows["Long Song"]["source"], "Deezer + iTunes")
-        self.assertTrue(rows["Long Song"]["strong"])
-        self.assertEqual(rows["Long Song"]["album"], "Second Album")      # filed under the album the library has
-        self.assertIsNotNone(rows["Long Song"]["album_id"])
-        self.assertFalse(rows["Slow Song"]["strong"])
+        self.assertEqual(rows["Awake and Alive"]["source"], "Deezer + iTunes")
+        self.assertTrue(rows["Awake and Alive"]["strong"])
+        self.assertEqual(rows["Awake and Alive"]["album"], "Awake")      # filed under the album the library has
+        self.assertIsNotNone(rows["Awake and Alive"]["album_id"])
+        self.assertFalse(rows["Lucy"]["strong"])
         op = admin._suggestions_op(c)
         c.close()
-        self.assertEqual([it["t"] for it in op[1]["items"]], ["long song"])  # the lone iTunes hit is left out
+        self.assertEqual([it["t"] for it in op[1]["items"]], ["awake and alive"])  # the lone iTunes hit is left out
 
     def test_placeholder_album_names_are_not_suggested(self):
         self.ROWS = self.ROWS + [(940, "Band", "Other", "Song"), (930, "Band", "", "Song"),
-                                 (920, "Band", "Other Songs", "Tune"), (910, "Band", "", "Tune")]
+                                 (920, "Band", "Other Side", "Tune"), (910, "Band", "", "Tune")]
         self.setUp_csv()
         self.build()
 
@@ -315,26 +315,26 @@ class ExternalVotes(Base):
                 return {r["track"]: r["suggestion"] and r["suggestion"]["album"] for r in admin._suggestion_rows(c)}
             finally:
                 c.close()
-        self.assertEqual((suggested()["Song"], suggested()["Tune"]), (None, "Other Songs"))
+        self.assertEqual((suggested()["Song"], suggested()["Tune"]), (None, "Other Side"))
         self.store_mb("album", self.ids("albums")["Other"], {"title": "Other"})   # a real album of that name
         self.assertEqual(suggested()["Song"], "Other")
 
     def test_deezer_and_itunes_parsing(self):
-        dz = {"data": [{"title": "Short Song (Remastered)", "artist": {"name": "Artist A"}, "album": {"title": "Second Album", "id": 1}},
-                       {"title": "Short Song", "artist": {"name": "Artist A"}, "album": {"title": "Second Album", "id": 2}, "isrc": "X"}]}
-        it = {"results": [{"artistName": "Artist A", "trackName": "Short Song", "collectionName": "Now 30", "collectionArtistName": "Various Artists"},
-                          {"artistName": "Artist A", "trackName": "Short Song", "collectionName": "Second Album"}]}
+        dz = {"data": [{"title": "Hero (Remastered)", "artist": {"name": "Artist A"}, "album": {"title": "Awake", "id": 1}},
+                       {"title": "Hero", "artist": {"name": "Artist A"}, "album": {"title": "Awake", "id": 2}, "isrc": "X"}]}
+        it = {"results": [{"artistName": "Artist A", "trackName": "Hero", "collectionName": "Now 30", "collectionArtistName": "Various Artists"},
+                          {"artistName": "Artist A", "trackName": "Hero", "collectionName": "Awake"}]}
         with mock.patch.object(ext, "_get", lambda source, url: dz if source == "deezer" else it):
-            self.assertEqual(ext.deezer("Artist A", "Short Song")["album"], "Second Album")
-            self.assertEqual(ext.itunes("Artist A", "Short Song")["album"], "Second Album")
-            self.assertIsNone(ext.deezer("Other", "Short Song"))
+            self.assertEqual(ext.deezer("Artist A", "Hero")["album"], "Awake")
+            self.assertEqual(ext.itunes("Artist A", "Hero")["album"], "Awake")
+            self.assertIsNone(ext.deezer("Other", "Hero"))
 
 
 class RefreshQueue(Base):
     def test_mb_refresh_goes_first_and_overwrites(self):
         self.build()
         tr, al = self.ids("tracks"), self.ids("albums")
-        self.store_mb("track", tr["Short Song"], {"title": "old", "releases": []})
+        self.store_mb("track", tr["Hero"], {"title": "old", "releases": []})
         seen, refreshed = [], []
 
         def fake_fetch(kind, name, artist, mbid, album=None):
@@ -343,26 +343,26 @@ class RefreshQueue(Base):
         mb.AFTER_REFRESH.append(lambda k, i: refreshed.append((k, i)))
         try:
             with mock.patch.object(mb, "fetch", fake_fetch):
-                self.assertEqual(mb.request("track", tr["Short Song"]), 1)
-                self.assertEqual(mb.request("album", al["Second Album"]), 2)
-                self.assertEqual(mb.request("track", tr["Short Song"]), 1)   # no duplicates
-                self.assertEqual(mb.queued("album", al["Second Album"]), 2)
+                self.assertEqual(mb.request("track", tr["Hero"]), 1)
+                self.assertEqual(mb.request("album", al["Awake"]), 2)
+                self.assertEqual(mb.request("track", tr["Hero"]), 1)   # no duplicates
+                self.assertEqual(mb.queued("album", al["Awake"]), 2)
                 out = sqlite3.connect(mb.MB_DB)
                 mb._drain(out, set())
                 out.close()
         finally:
             mb.AFTER_REFRESH.pop()
-        # the track's album = the one it has most scrobbles with (2x Greatest Hits vs 1x Second Album)
-        self.assertEqual(seen, [("track", "Short Song", "Greatest Hits"), ("album", "Second Album", None)])
-        self.assertEqual(refreshed, [("track", tr["Short Song"]), ("album", al["Second Album"])])
-        self.assertIsNone(mb.queued("track", tr["Short Song"]))
-        self.assertEqual(mb.entry("track", tr["Short Song"])["mbid"], "new")
+        # the track's album = the one it has most scrobbles with (2x Greatest Hits vs 1x Awake)
+        self.assertEqual(seen, [("track", "Hero", "Greatest Hits"), ("album", "Awake", None)])
+        self.assertEqual(refreshed, [("track", tr["Hero"]), ("album", al["Awake"])])
+        self.assertIsNone(mb.queued("track", tr["Hero"]))
+        self.assertEqual(mb.entry("track", tr["Hero"])["mbid"], "new")
         self.assertEqual(mb.entry("artist", 999)["status"], "missing")
 
     def test_refresh_finding_nothing_keeps_the_old_answer(self):
         self.build()
-        tid = self.ids("tracks")["Short Song"]
-        self.store_mb("track", tid, {"title": "Short Song", "releases": []})
+        tid = self.ids("tracks")["Hero"]
+        self.store_mb("track", tid, {"title": "Hero", "releases": []})
         with mock.patch.object(mb, "fetch", lambda *a, **k: (None, None)):
             mb.request("track", tid)
             out = sqlite3.connect(mb.MB_DB)
@@ -375,21 +375,21 @@ class RefreshQueue(Base):
         tr = self.ids("tracks")
         seen = []
         with mock.patch.object(mb, "fetch", lambda kind, name, *a, **k: seen.append(name) or (None, None)):
-            mb.request("track", tr["Short Song"], bulk=True)
-            mb.request("track", tr["Loud Song"], bulk=True)
-            self.assertEqual(mb.request("track", tr["Slow Song"]), 1)
-            self.assertEqual(mb.queued("track", tr["Loud Song"]), 3)
+            mb.request("track", tr["Hero"], bulk=True)
+            mb.request("track", tr["Monster"], bulk=True)
+            self.assertEqual(mb.request("track", tr["Lucy"]), 1)
+            self.assertEqual(mb.queued("track", tr["Monster"]), 3)
             out = sqlite3.connect(mb.MB_DB)
             mb._drain(out, set())
             out.close()
-        self.assertEqual(seen, ["Slow Song", "Short Song", "Loud Song"])
-        self.assertEqual(mb.album_key("Disc EP"), mb.album_key("Disc"))
+        self.assertEqual(seen, ["Lucy", "Hero", "Monster"])
+        self.assertEqual(mb.album_key("Hue EP"), mb.album_key("Hue"))
 
     def test_ext_refresh_asks_both_sources_again(self):
         self.build()
-        tid = self.ids("tracks")["Slow Song"]
+        tid = self.ids("tracks")["Lucy"]
         asked = []
-        fakes = {"deezer": lambda a, t: asked.append("deezer") or {"album": "Second Album", "title": t, "artist": a, "data": {}},
+        fakes = {"deezer": lambda a, t: asked.append("deezer") or {"album": "Awake", "title": t, "artist": a, "data": {}},
                  "itunes": lambda a, t: asked.append("itunes") or None}
         with mock.patch.dict(ext.LOOKUPS, fakes):
             ext.request(tid)
@@ -398,7 +398,7 @@ class RefreshQueue(Base):
             c.close()
         self.assertEqual(asked, ["deezer", "itunes"])
         e = ext.entry(tid)
-        self.assertEqual((e["deezer"]["status"], e["deezer"]["album"], e["itunes"]["status"]), ("ok", "Second Album", "none"))
+        self.assertEqual((e["deezer"]["status"], e["deezer"]["album"], e["itunes"]["status"]), ("ok", "Awake", "none"))
         self.assertIsNone(ext.queued(tid))
 
 

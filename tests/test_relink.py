@@ -26,37 +26,37 @@ def to_track(album=True):
 
 class TestRelinkOps(Base):
     def test_track_moves_to_a_new_artist_with_everything_from_musicbrainz(self):
-        self.build([self.op(1, "relink_track", a="second band", t="loud song", to=to_track())])
+        self.build([self.op(1, "relink_track", a="skillet", t="monster", to=to_track())])
         row = self.q("SELECT ar.name, ar.mbid, t.name, t.mbid, al.name, al.mbid FROM scrobbles s "
                      "JOIN artists ar ON ar.id = s.artist_id JOIN tracks t ON t.id = s.track_id "
                      "JOIN albums al ON al.id = s.album_id WHERE ar.key = 'band'")
         self.assertEqual(row, [("Band", A1, "Song", T1, "Disc", R1)])
-        self.assertEqual(self.q("SELECT COUNT(*) FROM tracks WHERE key = 'loud song'")[0][0], 0)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM tracks WHERE key = 'monster'")[0][0], 0)
         self.assertEqual(self.q("SELECT COUNT(*) FROM scrobbles")[0][0], 7)   # nothing lost
-        self.assertEqual(self.q("SELECT COUNT(*) FROM tracks WHERE artist_id = (SELECT id FROM artists WHERE key = 'second band')")[0][0], 1)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM tracks WHERE artist_id = (SELECT id FROM artists WHERE key = 'skillet')")[0][0], 1)
 
     def test_old_album_is_dropped_when_no_album_is_chosen(self):
-        self.build([self.op(1, "relink_track", a="main band", t="opening song", to=to_track(album=False))])
+        self.build([self.op(1, "relink_track", a="linkin park", t="numb", to=to_track(album=False))])
         self.assertEqual(self.q("SELECT COUNT(*) FROM scrobbles WHERE album_id IS NOT NULL AND artist_id = "
                                 "(SELECT id FROM artists WHERE key = 'band')")[0][0], 0)
-        self.assertEqual(self.q("SELECT COUNT(*) FROM albums WHERE key = 'first album' AND artist_id = "
+        self.assertEqual(self.q("SELECT COUNT(*) FROM albums WHERE key = 'meteora' AND artist_id = "
                                 "(SELECT id FROM artists WHERE key = 'band')")[0][0], 0)
 
     def test_track_merges_into_existing_artist_and_track(self):
-        to = {"artist": {"name": "Main Band", "mbid": A1}, "track": {"name": "Quiet Song", "mbid": T1},
-              "album": {"name": "First Album", "mbid": R1}}
-        self.build([self.op(1, "relink_track", a="main band", t="quiet song (live)", to=to)])
-        who = "(SELECT id FROM artists WHERE key = 'main band')"
-        self.assertEqual(self.q(f"SELECT COUNT(*) FROM tracks WHERE key LIKE 'quiet song%' AND artist_id = {who}")[0][0], 1)
-        n = self.q(f"SELECT COUNT(*) FROM scrobbles s JOIN tracks t ON t.id = s.track_id WHERE t.key = 'quiet song' AND s.artist_id = {who}")[0][0]
+        to = {"artist": {"name": "Linkin Park", "mbid": A1}, "track": {"name": "Faint", "mbid": T1},
+              "album": {"name": "Meteora", "mbid": R1}}
+        self.build([self.op(1, "relink_track", a="linkin park", t="faint (live)", to=to)])
+        who = "(SELECT id FROM artists WHERE key = 'linkin park')"
+        self.assertEqual(self.q(f"SELECT COUNT(*) FROM tracks WHERE key LIKE 'faint%' AND artist_id = {who}")[0][0], 1)
+        n = self.q(f"SELECT COUNT(*) FROM scrobbles s JOIN tracks t ON t.id = s.track_id WHERE t.key = 'faint' AND s.artist_id = {who}")[0][0]
         self.assertEqual(n, 2)  # the plain one and the live one
-        self.assertEqual(self.q("SELECT mbid FROM tracks WHERE key = 'quiet song' AND artist_id = " + who)[0][0], T1)
-        self.assertEqual(self.q("SELECT mbid FROM artists WHERE key = 'main band'")[0][0], A1)
+        self.assertEqual(self.q("SELECT mbid FROM tracks WHERE key = 'faint' AND artist_id = " + who)[0][0], T1)
+        self.assertEqual(self.q("SELECT mbid FROM artists WHERE key = 'linkin park'")[0][0], A1)
 
     def test_stable_ids_and_undo(self):
         self.build()
         before = dict(self.q("SELECT key, id FROM artists"))
-        self.build([self.op(1, "relink_track", a="second band", t="loud song", to=to_track())])
+        self.build([self.op(1, "relink_track", a="skillet", t="monster", to=to_track())])
         self.build([])
         self.assertEqual(dict(self.q("SELECT key, id FROM artists")), before)
 
@@ -65,27 +65,27 @@ class TestRelinkOps(Base):
         self.assertTrue(r["op_status"][1].startswith("skipped"))
 
     def test_artist_renamed_by_musicbrainz_page(self):
-        self.build([self.op(1, "relink_artist", a="mainband", to={"name": "Main Band", "mbid": A1})])
-        self.assertEqual(self.q("SELECT COUNT(*) FROM artists WHERE key IN ('mainband', 'main band')")[0][0], 1)
-        self.assertEqual(self.q("SELECT name, mbid FROM artists WHERE key = 'main band'")[0], ("Main Band", A1))
+        self.build([self.op(1, "relink_artist", a="linkinpark", to={"name": "Linkin Park", "mbid": A1})])
+        self.assertEqual(self.q("SELECT COUNT(*) FROM artists WHERE key IN ('linkinpark', 'linkin park')")[0][0], 1)
+        self.assertEqual(self.q("SELECT name, mbid FROM artists WHERE key = 'linkin park'")[0], ("Linkin Park", A1))
 
     def test_artist_with_a_new_name_keeps_all_tracks(self):
-        self.build([self.op(1, "relink_artist", a="second band", to={"name": "Renamed Band", "mbid": A1})])
-        self.assertEqual(self.q("SELECT name, mbid FROM artists WHERE key = 'renamed band'")[0], ("Renamed Band", A1))
-        self.assertEqual(self.q("SELECT COUNT(*) FROM tracks t JOIN artists a ON a.id = t.artist_id WHERE a.key = 'renamed band'")[0][0], 2)
-        self.assertEqual(self.q("SELECT COUNT(*) FROM artists WHERE key = 'second band'")[0][0], 0)
+        self.build([self.op(1, "relink_artist", a="skillet", to={"name": "Skillet Band", "mbid": A1})])
+        self.assertEqual(self.q("SELECT name, mbid FROM artists WHERE key = 'skillet band'")[0], ("Skillet Band", A1))
+        self.assertEqual(self.q("SELECT COUNT(*) FROM tracks t JOIN artists a ON a.id = t.artist_id WHERE a.key = 'skillet band'")[0][0], 2)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM artists WHERE key = 'skillet'")[0][0], 0)
 
     def test_album_same_artist_gets_name_and_mbid(self):
-        self.build([self.op(1, "relink_album", a="second band", k="second album", to={"name": "Second Album!", "mbid": R1}, artist=None)])
-        self.assertEqual(self.q("SELECT name, mbid FROM albums WHERE key = 'second album!'")[0], ("Second Album!", R1))
-        self.assertEqual(self.q("SELECT COUNT(*) FROM albums WHERE key = 'second album'")[0][0], 0)
+        self.build([self.op(1, "relink_album", a="skillet", k="awake", to={"name": "Awake!", "mbid": R1}, artist=None)])
+        self.assertEqual(self.q("SELECT name, mbid FROM albums WHERE key = 'awake!'")[0], ("Awake!", R1))
+        self.assertEqual(self.q("SELECT COUNT(*) FROM albums WHERE key = 'awake'")[0][0], 0)
 
     def test_album_moves_to_another_artist_with_its_tracks(self):
-        self.build([self.op(1, "relink_album", a="second band", k="second album", to={"name": "Disc", "mbid": R1},
+        self.build([self.op(1, "relink_album", a="skillet", k="awake", to={"name": "Disc", "mbid": R1},
                             artist={"name": "Band", "mbid": A1})])
         self.assertEqual(self.q("SELECT t.name, ar.name, al.name FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
                                 "JOIN artists ar ON ar.id = s.artist_id JOIN albums al ON al.id = s.album_id "
-                                "WHERE ar.key = 'band'"), [("Short Song", "Band", "Disc")])
+                                "WHERE ar.key = 'band'"), [("Hero", "Band", "Disc")])
         self.assertEqual(self.q("SELECT COUNT(*) FROM scrobbles")[0][0], 7)
 
 
@@ -196,16 +196,16 @@ class TestPreviewAndOp(Base):
 
     def test_track_preview_and_op(self):
         key = self.answer("recording", REC)
-        tid = self.tid("loud song")
+        tid = self.tid("monster")
         p = admin.relink_preview(self.c, "track", tid, key)
         self.assertEqual(p["to"]["name"], "Song")
         self.assertEqual(p["to"]["artist"], {"name": "Band", "mbid": A1})   # the first credited artist, canonical name
         self.assertEqual(p["to"]["credit"], "B. feat. Guest")
-        self.assertEqual(p["from"], {"name": "Loud Song", "artist": "Second Band"})
+        self.assertEqual(p["from"], {"name": "Monster", "artist": "Skillet"})
         self.assertIsNone(p["artist_in_library"])
         typ, payload, label = admin.to_ops(self.c, [{"type": "relink", "kind": "track", "id": tid, "key": key, "album_mbid": R1}])[0]
         self.assertEqual(typ, "relink_track")
-        self.assertEqual(payload["a"], "second band")
+        self.assertEqual(payload["a"], "skillet")
         self.assertEqual(payload["to"]["album"], {"name": "Disc", "mbid": R1})
         self.assertIn("Song", label)
         # applying it moves the scrobble
@@ -218,16 +218,16 @@ class TestPreviewAndOp(Base):
     def test_album_not_among_the_releases_is_refused(self):
         key = self.answer("recording", REC)
         with self.assertRaises(admin.Bad):
-            admin.to_ops(self.c, [{"type": "relink", "kind": "track", "id": self.tid("loud song"), "key": key, "album_mbid": "nope"}])
+            admin.to_ops(self.c, [{"type": "relink", "kind": "track", "id": self.tid("monster"), "key": key, "album_mbid": "nope"}])
 
     def test_pending_and_missing_answers(self):
         mb.ADHOC[f"recording:{T1}"] = {"status": "pending", "ts": time.time()}
-        p = admin.relink_preview(self.c, "track", self.tid("loud song"), f"recording:{T1}")
+        p = admin.relink_preview(self.c, "track", self.tid("monster"), f"recording:{T1}")
         self.assertEqual(p["status"], "pending")
         with self.assertRaises(admin.Bad):
-            admin.to_ops(self.c, [{"type": "relink", "kind": "track", "id": self.tid("loud song"), "key": f"recording:{T1}"}])
+            admin.to_ops(self.c, [{"type": "relink", "kind": "track", "id": self.tid("monster"), "key": f"recording:{T1}"}])
         with self.assertRaises(admin.Bad):
-            admin.relink_preview(self.c, "track", self.tid("loud song"), "recording:unknown")
+            admin.relink_preview(self.c, "track", self.tid("monster"), "recording:unknown")
 
     def test_link_type_must_fit_the_entity(self):
         with self.assertRaises(admin.Bad):
@@ -243,10 +243,10 @@ class TestPreviewAndOp(Base):
               "releases": [{"id": "late", "date": "2012", "status": "Official"}, {"id": "early", "date": "2008", "status": "Official"},
                            {"id": "boot", "date": "2001", "status": "Bootleg"}]}
         key = self.answer("release-group", rg)
-        al = self.c.execute("SELECT id FROM albums WHERE key = 'second album'").fetchone()[0]
+        al = self.c.execute("SELECT id FROM albums WHERE key = 'awake'").fetchone()[0]
         p = admin.relink_preview(self.c, "album", al, key)
         self.assertEqual(p["to"]["mbid"], "early")
-        self.assertTrue(p["other_artist"])    # Band is not Second Band
+        self.assertTrue(p["other_artist"])    # Band is not Skillet
         op = admin.to_ops(self.c, [{"type": "relink", "kind": "album", "id": al, "key": key, "move_artist": True}])[0]
         self.assertEqual(op[1]["artist"], {"name": "Band", "mbid": A1})
         op = admin.to_ops(self.c, [{"type": "relink", "kind": "album", "id": al, "key": key}])[0]
@@ -256,14 +256,14 @@ class TestPreviewAndOp(Base):
         rel = {"id": R1, "title": "Mix", "artist-credit": [{"name": "Various Artists", "joinphrase": "",
                                                           "artist": {"id": admin.VARIOUS_ARTISTS, "name": "Various Artists"}}]}
         key = self.answer("release", rel)
-        al = self.c.execute("SELECT id FROM albums WHERE key = 'second album'").fetchone()[0]
+        al = self.c.execute("SELECT id FROM albums WHERE key = 'awake'").fetchone()[0]
         self.assertFalse(admin.relink_preview(self.c, "album", al, key)["other_artist"])
 
     def test_artist_preview_shows_a_merge_into_an_existing_artist(self):
-        key = self.answer("artist", {"id": A1, "name": "Main Band"})
-        aid = self.c.execute("SELECT id FROM artists WHERE key = 'mainband'").fetchone()[0]
-        self.assertEqual(admin.relink_preview(self.c, "artist", aid, key)["merges_into"], "Main Band")
-        aid = self.c.execute("SELECT id FROM artists WHERE key = 'second band'").fetchone()[0]
+        key = self.answer("artist", {"id": A1, "name": "Linkin Park"})
+        aid = self.c.execute("SELECT id FROM artists WHERE key = 'linkinpark'").fetchone()[0]
+        self.assertEqual(admin.relink_preview(self.c, "artist", aid, key)["merges_into"], "Linkin Park")
+        aid = self.c.execute("SELECT id FROM artists WHERE key = 'skillet'").fetchone()[0]
         key = self.answer("artist", {"id": A1, "name": "Someone Else"})
         self.assertIsNone(admin.relink_preview(self.c, "artist", aid, key)["merges_into"])
 

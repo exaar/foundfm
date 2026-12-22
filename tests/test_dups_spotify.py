@@ -36,7 +36,7 @@ class Untagged(unittest.TestCase):
                            ("Album (Deluxe Edition)", "Album"), ("Album [Remastered]", "Album"),
                            ("Album (20th Anniversary Edition) [Remastered]", "Album"),
                            ("Song - Live", "Song - Live"), ("Song - Radio Edit", "Song - Radio Edit"),
-                           ("Song (Remix)", "Song (Remix)"), ("Old Album (10th Anniversary Remixes)", "Old Album (10th Anniversary Remixes)"),
+                           ("Song (Remix)", "Song (Remix)"), ("Bad Karma (10th Anniversary Remixes)", "Bad Karma (10th Anniversary Remixes)"),
                            ("Song - Remastered 2011 Live Edit", "Song - Remastered 2011 Live Edit"), ("Remastered Love", "Remastered Love")]:
             self.assertEqual(admin._untagged(name), want, name)
 
@@ -50,7 +50,7 @@ class SpotifyDuplicates(unittest.TestCase):
         self.assertIn("remaster", g[0]["why"])
 
     def test_spotify_spelling_preselected(self):
-        g = admin._compute_duplicates(lib([(1, "Dance Song (tech house edit)", 10), (2, "Dance Song - Tech House Edit", 1)],
+        g = admin._compute_duplicates(lib([(1, "Whoa Nelly (tech house edit)", 10), (2, "Whoa Nelly - Tech House Edit", 1)],
                                           {2}), "track")
         self.assertEqual(g[0]["pick"], 2)
         self.assertEqual({m["id"]: m["spotify"] for m in g[0]["members"]}, {1: 0, 2: 1})

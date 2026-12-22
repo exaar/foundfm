@@ -495,8 +495,8 @@ class TestNames(unittest.TestCase):
     def test_artist_keys(self):
         self.assertEqual(pl.artist_keys("Alpha feat. Beta"), {"alphafeatbeta", "alpha", "beta"})
         self.assertIn("beyonce", pl.artist_keys("Beyoncé & Jay-Z"))
-        self.assertEqual(pl.artist_key("The Singers"), pl.artist_key("singers"))
-        self.assertEqual(pl.artist_key("Группа"), "gruppa")
+        self.assertEqual(pl.artist_key("The Beatles"), pl.artist_key("beatles"))
+        self.assertEqual(pl.artist_key("Кино"), "kino")
 
     def test_track_core(self):
         for t in ("Song (2011 Remaster)", "Song - Remastered 2009", "Song (Live)", "Song feat. X", "Song [Radio Edit]",
@@ -510,11 +510,11 @@ class TestMatching(Base):
         return {"uri": "u", "name": title, "artists": [{"name": artist}], "album": {"name": album, "album_type": album_type}}
 
     def test_rejects_karaoke_cover_tribute(self):
-        for title, album in (("Opening Song (Karaoke Version)", "Album"), ("Opening Song", "A Tribute to Main Band"),
-                             ("Opening Song - Cover", "Album"), ("Opening Song (In the Style of Main Band)", "Hits")):
-            self.assertIsNone(pl.score("Main Band", "Opening Song", self.item("Main Band", title, album=album)), title)
-        self.assertIsNone(pl.score("Main Band", "Opening Song", self.item("Karaoke Stars", "Opening Song")))
-        self.assertIsNotNone(pl.score("Main Band", "Opening Song", self.item("Main Band", "Opening Song")))
+        for title, album in (("Numb (Karaoke Version)", "Album"), ("Numb", "A Tribute to Linkin Park"),
+                             ("Numb - Cover", "Album"), ("Numb (In the Style of Linkin Park)", "Hits")):
+            self.assertIsNone(pl.score("Linkin Park", "Numb", self.item("Linkin Park", title, album=album)), title)
+        self.assertIsNone(pl.score("Linkin Park", "Numb", self.item("Karaoke Stars", "Numb")))
+        self.assertIsNotNone(pl.score("Linkin Park", "Numb", self.item("Linkin Park", "Numb")))
 
     def test_prefers_original_over_live_remix_compilation(self):
         orig = pl.score("A", "Song", self.item("A", "Song"))[0]
@@ -524,14 +524,14 @@ class TestMatching(Base):
 
     def test_search_picks_original_and_caches(self):
         self.connect()
-        self.sp.track("Main Band", "Opening Song (Karaoke)")
-        self.sp.track("Main Band", "Opening Song - Live", album_type="album")
-        good = self.sp.track("Main Band", "Opening Song")
+        self.sp.track("Linkin Park", "Numb (Karaoke)")
+        self.sp.track("Linkin Park", "Numb - Live", album_type="album")
+        good = self.sp.track("Linkin Park", "Numb")
         c = pl._db()
         try:
-            self.assertEqual(pl.find_track(c, "Main Band", "Opening Song")["uri"], good["uri"])
+            self.assertEqual(pl.find_track(c, "Linkin Park", "Numb")["uri"], good["uri"])
             n = len(self.sp.calls)
-            self.assertEqual(pl.find_track(c, "Main Band", "Opening Song (2003 Remaster)")["uri"], good["uri"])
+            self.assertEqual(pl.find_track(c, "Linkin Park", "Numb (2003 Remaster)")["uri"], good["uri"])
             self.assertEqual(len(self.sp.calls), n)        # same artist + core title: from the cache
             self.assertIsNone(pl.find_track(c, "Nobody", "Nothing"))
             n = len(self.sp.calls)

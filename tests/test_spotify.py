@@ -405,7 +405,7 @@ class TestImport(Base):
 
 # ---------------------------------------------------------------- merging into the library
 class TestMerge(Base):
-    CSV_ROWS = [(T0, "Main Band", "First Album", "Opening Song"), (T0 - 1000, "Second Band", "Second Album", "Short Song")]
+    CSV_ROWS = [(T0, "Linkin Park", "Meteora", "Numb"), (T0 - 1000, "Skillet", "Awake", "Hero")]
 
     def add_live(self, *items):
         spotify.store_live(list(items))
@@ -417,37 +417,37 @@ class TestMerge(Base):
         self.assertEqual(self.q("SELECT COUNT(*) FROM meta WHERE k = 'spotify'")[0][0], 0)
 
     def test_csv_row_wins_within_three_minutes(self):
-        # the Spotify copy of the CSV's Opening Song, 170 s off and spelled differently; and Short Song 200 s off (a new play)
-        self.add_live(item(T0 + 170 + 200, "main  band", "OPENING SONG", dur_ms=200_000),
-                      item(T0 - 1000 + 200 + 200, "Second Band", "Short Song", dur_ms=200_000))
+        # the Spotify copy of the CSV's Numb, 170 s off and spelled differently; and Hero 200 s off (a new play)
+        self.add_live(item(T0 + 170 + 200, "linkin  park", "NUMB", dur_ms=200_000),
+                      item(T0 - 1000 + 200 + 200, "Skillet", "Hero", dur_ms=200_000))
         r = self.build()
         self.assertEqual((r["scrobbles"], r["spotify"]), (3, 1))
         rows = self.lib_rows()
-        self.assertEqual([x[4] for x in rows if x[2] == "Opening Song"], [None])  # the CSV row
-        self.assertEqual([x[4] for x in rows if x[2] == "Short Song"], [None, "spotify:live"])
+        self.assertEqual([x[4] for x in rows if x[2] == "Numb"], [None])  # the CSV row
+        self.assertEqual([x[4] for x in rows if x[2] == "Hero"], [None, "spotify:live"])
 
     def test_feat_spelling_still_matches(self):
-        self.write_csv([(T0, "Solo Artist", "", "Story Song (feat. Guest)")])
-        self.add_live(item(T0 + 30 + 200, "Solo Artist", "Story Song - feat. Guest", dur_ms=200_000))
+        self.write_csv([(T0, "Eminem", "", "Stan (feat. Dido)")])
+        self.add_live(item(T0 + 30 + 200, "Eminem", "Stan - feat. Dido", dur_ms=200_000))
         self.assertEqual(self.build()["scrobbles"], 1)
 
     def test_live_and_import_of_the_same_play_count_once(self):
         self.write_csv([])
-        self.add_live(item(T0 + 200, "Third Band", "Tune One", dur_ms=200_000))
-        spotify.import_records([record(T0 + 199, "Third Band", "Tune One", 198_000)])  # same play, other clock
+        self.add_live(item(T0 + 200, "Muse", "Uprising", dur_ms=200_000))
+        spotify.import_records([record(T0 + 199, "Muse", "Uprising", 198_000)])  # same play, other clock
         r = self.build()
         self.assertEqual(r["scrobbles"], 1)
         self.assertEqual(self.lib_rows()[0][4], "spotify:import")
         # an uncounted import record does not swallow the live play
-        self.add_live(item(T0 + 5000, "Third Band", "Tune Two", dur_ms=240_000))
-        spotify.import_records([record(T0 + 4990, "Third Band", "Tune Two", 60_000, "fwdbtn")])
+        self.add_live(item(T0 + 5000, "Muse", "Starlight", dur_ms=240_000))
+        spotify.import_records([record(T0 + 4990, "Muse", "Starlight", 60_000, "fwdbtn")])
         self.assertEqual(self.build()["scrobbles"], 2)
 
     def test_repeat_plays_four_minutes_apart_both_stay(self):
-        self.write_csv([(T0, "Duo", "", "Loop Song")])
-        self.add_live(item(T0 + 240, "Duo", "Loop Song", dur_ms=240_000),        # = the CSV play
-                      item(T0 + 480, "Duo", "Loop Song", dur_ms=240_000),        # repeat, 4 min later
-                      item(T0 + 720, "Duo", "Loop Song", dur_ms=240_000))        # and again
+        self.write_csv([(T0, "Daft Punk", "", "One More Time")])
+        self.add_live(item(T0 + 240, "Daft Punk", "One More Time", dur_ms=240_000),        # = the CSV play
+                      item(T0 + 480, "Daft Punk", "One More Time", dur_ms=240_000),        # repeat, 4 min later
+                      item(T0 + 720, "Daft Punk", "One More Time", dur_ms=240_000))        # and again
         self.assertEqual(self.build()["scrobbles"], 3)
         self.write_csv([])
         self.assertEqual(self.build()["scrobbles"], 3)
@@ -465,8 +465,8 @@ class TestMerge(Base):
         # but both sources know the same end time
         self.write_csv([])
         end = T0 + 10_000
-        self.add_live(item(end, "Fourth Band", "Eight Minutes", dur_ms=480_000))
-        spotify.import_records([record(end, "Fourth Band", "Eight Minutes", 250_000, "fwdbtn")])
+        self.add_live(item(end, "Tool", "Pneuma", dur_ms=480_000))
+        spotify.import_records([record(end, "Tool", "Pneuma", 250_000, "fwdbtn")])
         self.assertEqual(self.build()["scrobbles"], 1)
         self.assertEqual(self.lib_rows()[0][4], "spotify:import")
 
@@ -484,42 +484,42 @@ class TestMerge(Base):
     def test_csv_row_wins_over_a_live_play_skipped_late(self):
         # Last.fm stamps the real start; the live play only knows it started between end - length and end - 30 s
         start = T0 + 30_000
-        self.write_csv([(start, "Fourth Band", "", "Eight Minutes")])
-        self.add_live(item(start + 250, "Fourth Band", "Eight Minutes", dur_ms=480_000))
+        self.write_csv([(start, "Tool", "", "Pneuma")])
+        self.add_live(item(start + 250, "Tool", "Pneuma", dur_ms=480_000))
         self.assertEqual(self.build()["scrobbles"], 1)
         self.assertEqual(self.lib_rows()[0][4], None)
 
     def test_long_track_played_twice_in_full_keeps_both(self):
         start = T0 + 40_000
-        self.write_csv([(start, "Fourth Band", "", "Eight Minutes"), (start + 480, "Fourth Band", "", "Eight Minutes")])
-        self.add_live(item(start + 480, "Fourth Band", "Eight Minutes", dur_ms=480_000),
-                      item(start + 960, "Fourth Band", "Eight Minutes", dur_ms=480_000),
-                      item(start + 1440, "Fourth Band", "Eight Minutes", dur_ms=480_000))  # a third play only Spotify saw
+        self.write_csv([(start, "Tool", "", "Pneuma"), (start + 480, "Tool", "", "Pneuma")])
+        self.add_live(item(start + 480, "Tool", "Pneuma", dur_ms=480_000),
+                      item(start + 960, "Tool", "Pneuma", dur_ms=480_000),
+                      item(start + 1440, "Tool", "Pneuma", dur_ms=480_000))  # a third play only Spotify saw
         self.assertEqual(self.build()["scrobbles"], 3)
 
     def test_csv_window_is_three_minutes_inclusive(self):
-        self.write_csv([(T0, "Third Band", "", "Tune Three"), (T0 + 5000 - 181, "Third Band", "", "Tune Three")])
-        spotify.import_records([record(T0 + 180 + 240, "Third Band", "Tune Three", 240_000),   # starts 180 s later: same
-                                record(T0 + 5000 + 240, "Third Band", "Tune Three", 240_000)])  # 181 s: another play
+        self.write_csv([(T0, "Muse", "", "Hysteria"), (T0 + 5000 - 181, "Muse", "", "Hysteria")])
+        spotify.import_records([record(T0 + 180 + 240, "Muse", "Hysteria", 240_000),   # starts 180 s later: same
+                                record(T0 + 5000 + 240, "Muse", "Hysteria", 240_000)])  # 181 s: another play
         self.assertEqual(self.build()["scrobbles"], 3)
 
     def test_edits_apply_to_spotify_scrobbles(self):
-        self.write_csv([(T0, "Main Band", "First Album", "Opening Song")])
-        self.add_live(item(T0 + 5000, "MainBand", "Quiet Song", album="", dur_ms=160_000))  # Spotify-only artist spelling
-        r = self.build([{"id": 1, "type": "merge_artist", "payload": {"from": "mainband", "into": "main band"}}])
+        self.write_csv([(T0, "Linkin Park", "Meteora", "Numb")])
+        self.add_live(item(T0 + 5000, "LinkinPark", "Faint", album="", dur_ms=160_000))  # Spotify-only artist spelling
+        r = self.build([{"id": 1, "type": "merge_artist", "payload": {"from": "linkinpark", "into": "linkin park"}}])
         self.assertEqual(r["op_status"][1], "applied")
         self.assertEqual(self.q("SELECT COUNT(*) FROM artists")[0][0], 1)
         rows = self.lib_rows()
-        self.assertEqual([(x[1], x[2], x[4]) for x in rows], [("Main Band", "Opening Song", None),
-                                                              ("Main Band", "Quiet Song", "spotify:live")])
-        ops = [{"id": 1, "type": "merge_artist", "payload": {"from": "mainband", "into": "main band"}},
+        self.assertEqual([(x[1], x[2], x[4]) for x in rows], [("Linkin Park", "Numb", None),
+                                                              ("Linkin Park", "Faint", "spotify:live")])
+        ops = [{"id": 1, "type": "merge_artist", "payload": {"from": "linkinpark", "into": "linkin park"}},
                {"id": 2, "type": "set_album", "payload": {"scope": "missing", "items": [
-                   {"a": "main band", "t": "quiet song", "al": "first album"}]}},
-               {"id": 3, "type": "rename", "payload": {"kind": "track", "a": "main band", "k": "quiet song", "name": "Quiet Song!"}}]
+                   {"a": "linkin park", "t": "faint", "al": "meteora"}]}},
+               {"id": 3, "type": "rename", "payload": {"kind": "track", "a": "linkin park", "k": "faint", "name": "Faint!"}}]
         r = self.build(ops)
         self.assertEqual(list(r["op_status"].values()), ["applied"] * 3)
-        self.assertEqual(self.lib_rows()[1][2:], ("Quiet Song!", "First Album", "spotify:live"))
-        r = self.build(ops + [{"id": 4, "type": "hide", "payload": {"a": "main band", "t": "quiet song", "ts": T0 + 5000 - 160}}])
+        self.assertEqual(self.lib_rows()[1][2:], ("Faint!", "Meteora", "spotify:live"))
+        r = self.build(ops + [{"id": 4, "type": "hide", "payload": {"a": "linkin park", "t": "faint", "ts": T0 + 5000 - 160}}])
         self.assertEqual((r["op_status"][4], r["scrobbles"]), ("applied", 1))
 
     def test_ids_stay_stable_when_spotify_plays_arrive(self):
@@ -534,7 +534,7 @@ class TestMerge(Base):
 
 # ---------------------------------------------------------------- HTTP routes
 class TestRoutes(Base):
-    CSV_ROWS = [(T0, "Main Band", "First Album", "Opening Song")]
+    CSV_ROWS = [(T0, "Linkin Park", "Meteora", "Numb")]
 
     def setUp(self):
         super().setUp()
@@ -595,11 +595,11 @@ class TestRoutes(Base):
         s, h = self.req("GET", f"/api/admin/spotify/callback?code=c&state={p['state']}")
         self.assertEqual((s, h.get("Location")), (302, "/#/settings"))
         self.assertTrue(self.req("GET", "/api/admin/spotify")[1]["connected"])
-        self.fake.recent = [item(T0 + 9000, "Third Band", "Tune One")]
+        self.fake.recent = [item(T0 + 9000, "Muse", "Uprising")]
         s, r = self.req("POST", "/api/admin/spotify/poll", body={}, token=tok)
         self.assertEqual((s, r["added"]), (200, 1))
         s, r = self.req("POST", "/api/admin/spotify/import", token=tok,
-                        raw=json.dumps([record(T0 + 20000, "Third Band", "Tune Two", 240_000)]).encode())
+                        raw=json.dumps([record(T0 + 20000, "Muse", "Starlight", 240_000)]).encode())
         self.assertEqual((s, r["added"], r["in_library"]), (200, 1, 2))
         items = self.req("GET", "/api/scrobbles?limit=5")[1]["items"]
         self.assertEqual([i["source"] for i in items], ["spotify:import", "spotify:live", None])

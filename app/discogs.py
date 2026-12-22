@@ -141,7 +141,7 @@ def _get(path, params=None):
 
 
 # ---------------------------------------------------------------- matching
-_NUM = re.compile(r"\s+\(\d+\)$")   # Discogs numbers artists who share a name: "Name (2)"
+_NUM = re.compile(r"\s+\(\d+\)$")   # Discogs numbers artists who share a name: "Nirvana (2)"
 
 
 def name_key(s):

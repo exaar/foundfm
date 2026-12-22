@@ -79,12 +79,12 @@ ARTIST = {"id": 11, "name": "Artist A (2)", "realname": "Anna A", "profile": "Ba
           "namevariations": ["A. A."], "aliases": [{"name": "Alias Act"}], "members": [{"name": "Bob (3)"}],
           "urls": ["https://artista.example", "javascript:alert(1)"],
           "images": [{"uri": "https://i.discogs.com/x.jpg"}]}
-MASTER = {"id": 500, "title": "Second Album", "year": 2009, "main_release": 501, "genres": ["Rock"], "styles": ["Alternative"],
+MASTER = {"id": 500, "title": "Awake", "year": 2009, "main_release": 501, "genres": ["Rock"], "styles": ["Alternative"],
           "artists": [{"name": "Artist A (2)", "join": ""}],
-          "tracklist": [{"position": "1", "title": "Short Song", "duration": "3:20", "type_": "track"},
+          "tracklist": [{"position": "1", "title": "Hero", "duration": "3:20", "type_": "track"},
                         {"position": "", "title": "Side B", "type_": "heading"},
-                        {"position": "2", "title": "Loud Song", "duration": "", "type_": "track"}]}
-RELEASE = {"id": 501, "title": "Second Album", "year": 2009, "released": "2009-01-02", "country": "US",
+                        {"position": "2", "title": "Monster", "duration": "", "type_": "track"}]}
+RELEASE = {"id": 501, "title": "Awake", "year": 2009, "released": "2009-08-25", "country": "US",
            "labels": [{"name": "Label X (4)", "catno": "LX-1"}], "formats": [{"name": "CD", "descriptions": ["Album"]}],
            "identifiers": [{"type": "Barcode", "value": "0123"}], "tracklist": MASTER["tracklist"]}
 
@@ -162,29 +162,29 @@ class FallbackOnly(DiscogsBase):
     def test_only_musicbrainz_misses_are_queued(self):
         self.build()
         ar, al = self.ids("artists"), self.ids("albums")
-        self.mb_none("album", al["Second Album"])                     # MusicBrainz: not found
+        self.mb_none("album", al["Awake"])                     # MusicBrainz: not found
         self.store_mb("album", al["Greatest Hits"], {"title": "Greatest Hits"})   # MusicBrainz: found
         # Artist A: never looked up by MusicBrainz -> not Discogs' business yet
-        self.assertEqual(discogs._jobs(), [("album", al["Second Album"])])
-        self.assertTrue(discogs.wanted("album", al["Second Album"]))
+        self.assertEqual(discogs._jobs(), [("album", al["Awake"])])
+        self.assertTrue(discogs.wanted("album", al["Awake"]))
         self.assertFalse(discogs.wanted("album", al["Greatest Hits"]))
         self.assertFalse(discogs.wanted("artist", ar["Artist A"]))
-        self.assertFalse(discogs.wanted("track", self.ids("tracks")["Short Song"]))
+        self.assertFalse(discogs.wanted("track", self.ids("tracks")["Hero"]))
 
     def test_manual_refresh_queues_discogs_only_for_a_miss(self):
         self.build()
         al = self.ids("albums")
-        self.mb_none("album", al["Second Album"])
+        self.mb_none("album", al["Awake"])
         self.store_mb("album", al["Greatest Hits"], {"title": "Greatest Hits"})
         with mock.patch.object(mb, "STATE", {**mb.STATE, "enabled_worker": False}), \
                 mock.patch.object(server, "refresh_image", lambda *a: None):
             server.refresh("album", al["Greatest Hits"])
             self.assertEqual(list(discogs._prio), [])
-            server.refresh("album", al["Second Album"])
+            server.refresh("album", al["Awake"])
         import deezer
         deezer._prio.clear()   # the refresh asked Deezer too; module state must not leak into other tests
-        self.assertEqual(list(discogs._prio), [("album", al["Second Album"])])
-        self.assertEqual(discogs.queued("album", al["Second Album"]), 1)
+        self.assertEqual(list(discogs._prio), [("album", al["Awake"])])
+        self.assertEqual(discogs.queued("album", al["Awake"]), 1)
 
     def test_refresh_chain_fallbacks_follow_an_empty_musicbrainz_answer(self):
         import deezer
@@ -206,8 +206,8 @@ class FallbackOnly(DiscogsBase):
             self.assertEqual(list(discogs._prio), [("album", al["Greatest Hits"])])
             self.assertEqual(list(deezer._prio), [("album", al["Greatest Hits"])])
             discogs._prio.clear(); deezer._prio.clear()
-            server.refresh("album", al["Second Album"])                 # never found: every source at once
-            self.assertEqual((list(discogs._prio), list(deezer._prio)), ([("album", al["Second Album"])], [("album", al["Second Album"])]))
+            server.refresh("album", al["Awake"])                 # never found: every source at once
+            self.assertEqual((list(discogs._prio), list(deezer._prio)), ([("album", al["Awake"])], [("album", al["Awake"])]))
 
 
 class Matching(DiscogsBase):
@@ -220,41 +220,41 @@ class Matching(DiscogsBase):
 
     def test_artist_ambiguous_is_not_guessed(self):
         self.fake({"/database/search?type=artist": {"results": [
-            hit(11, "Namesake", type="artist"), hit(12, "Namesake (2)", type="artist")]}})
-        self.assertEqual(discogs.match_artist("Namesake"), "ambiguous")
+            hit(11, "Nirvana", type="artist"), hit(12, "Nirvana (2)", type="artist")]}})
+        self.assertEqual(discogs.match_artist("Nirvana"), "ambiguous")
 
     def test_album_master_preferred(self):
-        f = self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Second Album"),
-                                                                     hit(502, "Artist A - Second Album Live")]},
-                       "/database/search?type=release": {"results": [hit(9, "Artist A - Second Album")]}})
-        self.assertEqual(discogs.match_album("Second Album", "Artist A"), ("master", 500))
+        f = self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Awake"),
+                                                                     hit(502, "Artist A - Awake Live")]},
+                       "/database/search?type=release": {"results": [hit(9, "Artist A - Awake")]}})
+        self.assertEqual(discogs.match_album("Awake", "Artist A"), ("master", 500))
         self.assertEqual(len(f.reqs), 1)   # no release search once a master matched
 
     def test_album_artist_must_match_too(self):
-        self.fake({"/database/search?type=master": {"results": [hit(500, "Someone Else - Second Album")]},
+        self.fake({"/database/search?type=master": {"results": [hit(500, "Someone Else - Awake")]},
                    "/database/search?type=release": {"results": []}})
-        self.assertIsNone(discogs.match_album("Second Album", "Artist A"))
+        self.assertIsNone(discogs.match_album("Awake", "Artist A"))
 
     def test_album_two_masters_ambiguous(self):
-        self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Second Album"),
-                                                                 hit(600, "Artist A (2) - Second Album")]}})
-        self.assertEqual(discogs.match_album("Second Album", "Artist A"), "ambiguous")
+        self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Awake"),
+                                                                 hit(600, "Artist A (2) - Awake")]}})
+        self.assertEqual(discogs.match_album("Awake", "Artist A"), "ambiguous")
 
     def test_album_releases_of_one_master_give_the_master(self):
         self.fake({"/database/search?type=master": {"results": []},
-                   "/database/search?type=release": {"results": [hit(1, "Artist A - Second Album (Deluxe)", master_id=77),
-                                                                  hit(2, "Artist A - Second Album", master_id=77)]}})
-        self.assertEqual(discogs.match_album("Second Album", "Artist A"), ("master", 77))
+                   "/database/search?type=release": {"results": [hit(1, "Artist A - Awake (Deluxe)", master_id=77),
+                                                                  hit(2, "Artist A - Awake", master_id=77)]}})
+        self.assertEqual(discogs.match_album("Awake", "Artist A"), ("master", 77))
 
     def test_album_single_release_without_master(self):
         self.fake({"/database/search?type=master": {"results": []},
-                   "/database/search?type=release": {"results": [hit(5, "Artist A - Second Album", master_id=0)]}})
-        self.assertEqual(discogs.match_album("Second Album", "Artist A"), ("release", 5))
+                   "/database/search?type=release": {"results": [hit(5, "Artist A - Awake", master_id=0)]}})
+        self.assertEqual(discogs.match_album("Awake", "Artist A"), ("release", 5))
 
     def test_album_two_unrelated_releases_ambiguous(self):
         self.fake({"/database/search?type=master": {"results": []},
-                   "/database/search?type=release": {"results": [hit(5, "Artist A - Second Album"), hit(6, "Artist A - Second Album")]}})
-        self.assertEqual(discogs.match_album("Second Album", "Artist A"), "ambiguous")
+                   "/database/search?type=release": {"results": [hit(5, "Artist A - Awake"), hit(6, "Artist A - Awake")]}})
+        self.assertEqual(discogs.match_album("Awake", "Artist A"), "ambiguous")
 
     def test_artist_name_with_a_dash(self):
         self.fake({"/database/search?type=master": {"results": [hit(8, "Jay - Z - The Album")]}})
@@ -262,9 +262,9 @@ class Matching(DiscogsBase):
 
     def test_ambiguous_is_stored_and_listed(self):
         self.build()
-        al = self.ids("albums")["Second Album"]
+        al = self.ids("albums")["Awake"]
         self.mb_none("album", al)
-        self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Second Album"), hit(600, "Artist A - Second Album")]}})
+        self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Awake"), hit(600, "Artist A - Awake")]}})
         discogs.lookup(self.out(), "album", al)
         self.assertEqual(discogs.entry("album", al)["status"], "ambiguous")
         self.assertIsNone(discogs.info("album", al))
@@ -320,12 +320,12 @@ class RateLimit(DiscogsBase):
 class StoreAndShow(DiscogsBase):
     def routes(self):
         return {"/database/search?type=artist": {"results": [hit(11, "Artist A (2)", type="artist")]},
-                "/database/search?type=master": {"results": [hit(500, "Artist A - Second Album")]},
+                "/database/search?type=master": {"results": [hit(500, "Artist A - Awake")]},
                 "/artists/11": ARTIST, "/masters/500": MASTER, "/releases/501": RELEASE}
 
     def test_resumable_after_restart(self):
         self.build()
-        ar, al = self.ids("artists")["Artist A"], self.ids("albums")["Second Album"]
+        ar, al = self.ids("artists")["Artist A"], self.ids("albums")["Awake"]
         self.mb_none("artist", ar)
         self.mb_none("album", al)
         f = self.fake(self.routes())
@@ -352,7 +352,7 @@ class StoreAndShow(DiscogsBase):
 
     def test_album_data_lengths_and_about(self):
         self.build()
-        tr, al = self.ids("tracks"), self.ids("albums")["Second Album"]
+        tr, al = self.ids("tracks"), self.ids("albums")["Awake"]
         self.mb_none("album", al)
         self.fake(self.routes())
         discogs.lookup(self.out(), "album", al)
@@ -360,15 +360,15 @@ class StoreAndShow(DiscogsBase):
         self.assertEqual((i["type"], i["id"], i["url"]), ("master", 500, "https://www.discogs.com/master/500"))
         self.assertEqual((i["year"], i["country"], i["labels"], i["formats"], i["genres"], i["styles"], i["barcode"]),
                          (2009, "US", [{"name": "Label X", "catno": "LX-1"}], ["CD, Album"], ["Rock"], ["Alternative"], "0123"))
-        self.assertEqual([(t["title"], t["length"]) for t in i["tracklist"]], [("Short Song", 200000), ("Loud Song", None)])
+        self.assertEqual([(t["title"], t["length"]) for t in i["tracklist"]], [("Hero", 200000), ("Monster", None)])
         self.assertNotIn("images", json.dumps(i))
         c = sqlite3.connect(db.DG_DB)
-        self.assertEqual(c.execute("SELECT track_id, length_ms FROM track_len").fetchall(), [(tr["Short Song"], 200000)])
+        self.assertEqual(c.execute("SELECT track_id, length_ms FROM track_len").fetchall(), [(tr["Hero"], 200000)])
         c.close()
         a = server.about("album", al)
         self.assertIsNone(a["mb"])
         self.assertEqual(a["discogs"]["id"], 500)
-        # time listened: the one Second Album scrobble (Short Song) now has a length
+        # time listened: the one Awake scrobble (Hero) now has a length
         c = db.connect()
         L = server.listened(c, " WHERE s.album_id = ?", [al])
         c.close()
@@ -404,10 +404,10 @@ class StoreAndShow(DiscogsBase):
 
     def test_musicbrainz_is_never_overwritten(self):
         self.build()
-        tr, al = self.ids("tracks"), self.ids("albums")["Second Album"]
+        tr, al = self.ids("tracks"), self.ids("albums")["Awake"]
         self.mb_none("album", al)
         mbc = sqlite3.connect(mb.MB_DB)
-        mbc.execute("INSERT INTO track_len VALUES (?,?,?,?,?)", (tr["Short Song"], 111000, "ok", "rec", 1))
+        mbc.execute("INSERT INTO track_len VALUES (?,?,?,?,?)", (tr["Hero"], 111000, "ok", "rec", 1))
         mbc.commit()
         before = (mbc.execute("SELECT * FROM mb_raw ORDER BY kind, local_id").fetchall(),
                   mbc.execute("SELECT * FROM track_len").fetchall())
@@ -424,7 +424,7 @@ class StoreAndShow(DiscogsBase):
         c.close()
         self.assertEqual(L["known_seconds"], 111.0)   # MusicBrainz' length wins over Discogs' 200 s
         # and once MusicBrainz finds the album, About shows MusicBrainz only
-        self.store_mb("album", al, {"title": "Second Album", "id": "x"})
+        self.store_mb("album", al, {"title": "Awake", "id": "x"})
         self.assertIsNotNone(server.about("album", al)["mb"])
         self.assertIsNone(server.about("album", al)["discogs"])
 
@@ -442,29 +442,29 @@ class StoreAndShow(DiscogsBase):
 
     def test_older_than_six_hours_is_hidden_and_asked_again(self):
         self.build()
-        al = self.ids("albums")["Second Album"]
+        al = self.ids("albums")["Awake"]
         self.mb_none("album", al)
         self.fake(self.routes())
         out = self.out()
         discogs.lookup(out, "album", al)   # checked_at = fake now
         a = server.about("album", al)
-        self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Second Album", False))
+        self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Awake", False))
         self.assertEqual(list(discogs._prio), [])
         self.clock.time = lambda: 1_700_000_000 + discogs.FRESH + 1
         page = server.api_album(al)   # the album page: neither About nor the tracklist may show the old answer
         self.assertIsNone(page["discogs"])
         self.assertTrue(page["discogs_updating"])
-        self.assertNotIn("Loud Song", json.dumps(page))   # a Discogs-only track title
+        self.assertNotIn("Monster", json.dumps(page))   # a Discogs-only track title
         self.assertEqual(list(discogs._prio), [("album", al)])
         server.about("album", al)   # asked once, not queued twice
         self.assertEqual(list(discogs._prio), [("album", al)])
         discogs._drain(out)   # the new answer is in: shown again
         a = server.about("album", al)
-        self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Second Album", False))
+        self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Awake", False))
 
     def test_discogs_lengths_count_only_while_it_is_on(self):
         self.build()
-        al = self.ids("albums")["Second Album"]
+        al = self.ids("albums")["Awake"]
         self.mb_none("album", al)
         self.fake(self.routes())
         discogs.lookup(self.out(), "album", al)
@@ -474,7 +474,7 @@ class StoreAndShow(DiscogsBase):
 
     def test_prune_drops_answers_musicbrainz_made_unnecessary(self):
         self.build()
-        ar, al = self.ids("artists")["Artist A"], self.ids("albums")["Second Album"]
+        ar, al = self.ids("artists")["Artist A"], self.ids("albums")["Awake"]
         self.mb_none("artist", ar)
         self.mb_none("album", al)
         self.fake(self.routes())
@@ -482,7 +482,7 @@ class StoreAndShow(DiscogsBase):
         discogs.lookup(out, "artist", ar)
         discogs.lookup(out, "album", al)
         self.assertEqual(discogs.prune(out), 0)
-        self.store_mb("album", al, {"title": "Second Album", "id": "x"})   # MusicBrainz found the album meanwhile
+        self.store_mb("album", al, {"title": "Awake", "id": "x"})   # MusicBrainz found the album meanwhile
         self.assertEqual(discogs.prune(out), 1)
         self.assertEqual(discogs.entry("album", al)["status"], "missing")
         self.assertEqual(out.execute("SELECT COUNT(*) FROM track_len").fetchone()[0], 0)
@@ -490,7 +490,7 @@ class StoreAndShow(DiscogsBase):
 
     def test_no_token_in_anything_returned(self):
         self.build()
-        al = self.ids("albums")["Second Album"]
+        al = self.ids("albums")["Awake"]
         self.mb_none("album", al)
         self.fake(self.routes())
         discogs.lookup(self.out(), "album", al)
@@ -504,9 +504,9 @@ class StoreAndShow(DiscogsBase):
 class PastedLink(DiscogsBase):
     def test_parse_url(self):
         self.assertEqual(discogs.parse_url("artist", "https://www.discogs.com/artist/11-Artist-A"), ("artist", 11))
-        self.assertEqual(discogs.parse_url("album", "https://www.discogs.com/master/500-Artist-A-Second-Album"), ("master", 500))
+        self.assertEqual(discogs.parse_url("album", "https://www.discogs.com/master/500-Artist-A-Awake"), ("master", 500))
         self.assertEqual(discogs.parse_url("album", "https://www.discogs.com/de/release/501-x"), ("release", 501))
-        self.assertEqual(discogs.parse_url("album", "discogs.com/Artist-A-Second-Album/master/500"), ("master", 500))
+        self.assertEqual(discogs.parse_url("album", "discogs.com/Artist-A-Awake/master/500"), ("master", 500))
         for kind, text in [("artist", "https://www.discogs.com/master/500"), ("album", "https://www.discogs.com/artist/1"),
                            ("album", "https://musicbrainz.org/release/x"), ("artist", "")]:
             with self.assertRaises(ValueError, msg=text):
@@ -514,19 +514,19 @@ class PastedLink(DiscogsBase):
 
     def test_pasted_link_overrides_the_match(self):
         self.build()
-        al = self.ids("albums")["Second Album"]
+        al = self.ids("albums")["Awake"]
         self.mb_none("album", al)
-        f = self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Second Album"), hit(600, "Artist A - Second Album")]},
-                       "/releases/777": {**RELEASE, "id": 777, "title": "Second Album (pasted)"}})
+        f = self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Awake"), hit(600, "Artist A - Awake")]},
+                       "/releases/777": {**RELEASE, "id": 777, "title": "Awake (pasted)"}})
         discogs.lookup(self.out(), "album", al)
         self.assertEqual(discogs.entry("album", al)["status"], "ambiguous")
-        self.assertEqual(discogs.link("album", al, "https://www.discogs.com/release/777-Second-Album"), 1)
+        self.assertEqual(discogs.link("album", al, "https://www.discogs.com/release/777-Awake"), 1)
         n = len(f.reqs)
         discogs._drain(self.out())
         paths = [urllib.parse.urlsplit(r.full_url).path for r in f.reqs[n:]]
         self.assertEqual(paths, ["/releases/777"])   # no search: the pasted page decides
         i = discogs.info("album", al)
-        self.assertEqual((i["type"], i["id"], i["title"], i["pinned"]), ("release", 777, "Second Album (pasted)", True))
+        self.assertEqual((i["type"], i["id"], i["title"], i["pinned"]), ("release", 777, "Awake (pasted)", True))
         # the background pass never replaces a pasted link with a search result
         discogs.lookup(self.out(), "album", al)
         self.assertEqual(discogs.info("album", al)["id"], 777)
@@ -536,7 +536,7 @@ class PastedLink(DiscogsBase):
 
     def test_wrong_link_rejected_through_the_api(self):
         self.build()
-        al = self.ids("albums")["Second Album"]
+        al = self.ids("albums")["Awake"]
         with self.assertRaises(ValueError):
             discogs.link("album", al, "https://www.discogs.com/artist/1")
         self.assertEqual(len(discogs._prio), 0)
