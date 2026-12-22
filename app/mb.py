@@ -697,7 +697,7 @@ def _links(d):
     out = []
     for rel in d.get("relations", []) or []:
         u = (rel.get("url") or {}).get("resource")
-        if u:
+        if u and not rel.get("ended"):
             out.append({"type": rel.get("type"), "url": u})
     return out
 
@@ -712,7 +712,7 @@ def info(kind, lid):
     if not d:
         return None
     base = {"mbid": mbid, "url": f"https://musicbrainz.org/{PATH[kind]}/{mbid}",
-            "genres": _top(d.get("genres"), 8), "tags": _top(d.get("tags"), 10), "links": _links(d)[:12],
+            "genres": _top(d.get("genres"), 8), "tags": _top(d.get("tags"), 10), "links": _links(d),
             "rating": (d.get("rating") or {}).get("value")}
     if kind == "artist":
         ls = d.get("life-span") or {}

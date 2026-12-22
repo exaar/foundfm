@@ -1,6 +1,7 @@
 """FoundFM: local read-only web service over the scrobble library (stdlib only)."""
 import hashlib
 import json
+from collections import Counter
 import mimetypes
 import re
 import sys
@@ -23,6 +24,7 @@ import spotify  # noqa: E402
 import ext  # noqa: E402
 import discogs  # noqa: E402
 import deezer  # noqa: E402
+import links  # noqa: E402
 import playlists  # noqa: E402
 
 ROOT = dbmod.ROOT
@@ -287,13 +289,41 @@ def entity_basics(c, kind, eid):
     return c.execute(f"SELECT COUNT(*) n, MIN(ts) f, MAX(ts) l FROM scrobbles WHERE {col} = ?", (eid,)).fetchone()
 
 
-def about(kind, eid):
-    """The About block's data: MusicBrainz, else Discogs, else Deezer (one source, never mixed)."""
+def about(c, kind, eid):
+    """The About block's data per source. The page takes each field from MusicBrainz, else Discogs, else Deezer, else
+    iTunes. Opening a page asks Discogs and Deezer when they were not asked yet (`*_updating`: the page asks again)."""
     m = mb.info(kind, eid)
-    d = None if m or discogs.off() else discogs.info(kind, eid)   # off: could not be kept current, so not shown
+    d = None if discogs.off() else discogs.info(kind, eid)   # off: could not be kept current, so not shown
     d, updating = discogs.fresh(kind, eid, d)   # older than the API terms allow: hidden and asked again
-    z = None if m or d or updating else deezer.info(kind, eid)
-    return {"mb": m, "discogs": d, "discogs_on": not discogs.off(), "discogs_updating": updating, "deezer": z}
+    if m and not updating:
+        updating = discogs.on_view(kind, eid)
+    z = deezer.info(kind, eid)
+    it = ext.info(eid) if kind == "track" else None
+    own = [x for s in (m, d, z) if s for x in s.get("genres") or s.get("tags") or []] or (it or {}).get("genre")
+    urls = [[{"url": (s or {}).get(k)}] for s, k in ((d, "url"), (z, "link"), (it, "link"))]
+    return {"mb": m, "discogs": d, "discogs_on": not discogs.off(), "discogs_updating": updating, "deezer": z,
+            "deezer_updating": deezer.on_view(kind, eid), "itunes": it, "near": None if own else near_genres(c, kind, eid),
+            # the pages the data and the plays came from win over other pages MusicBrainz lists for the same site
+            "links": links.collect([{"url": spotify.page(c, kind, eid)}], *urls, m and [{"url": m["url"]}, *m["links"]],
+                                   [{"url": u} for u in (d or {}).get("links") or []])}
+
+
+def near_genres(c, kind, eid):
+    """Genres for an entity no source has any for: a track's album, else its artist; an album's artist; the most common
+    ones of an artist's albums. -> {of, genres} or None."""
+    def own(k, i):
+        m = mb.info(k, i) or {}
+        return m.get("genres") or m.get("tags") or (deezer.info(k, i) or {}).get("genres") or []
+    albums = [r[0] for r in c.execute(f"SELECT album_id FROM scrobbles WHERE {kind}_id = ? AND album_id IS NOT NULL "
+                                      "GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 12", (eid,))]
+    if kind == "artist":
+        got = [g for g, _n in Counter(g for i in albums for g in own("album", i)).most_common(5)]
+        return {"of": "its albums", "genres": got} if got else None
+    ar = c.execute(f"SELECT artist_id FROM {kind}s WHERE id = ?", (eid,)).fetchone()[0]
+    for of, k, i in [("its album", "album", i) for i in albums[:1] if kind == "track"] + [("the artist", "artist", ar)]:
+        if got := own(k, i):
+            return {"of": of, "genres": got[:5]}
+    return None
 
 
 def api_artist(eid):
@@ -314,7 +344,7 @@ def api_artist(eid):
                        (eid,)).fetchone()
     return {"id": a["id"], "name": a["name"], "total": r["n"], "first_ts": r["f"], "last_ts": r["l"],
             "rank": rank, "unique_tracks": ut, "unique_albums": ua, "top_tracks": tracks, "albums": albums,
-            "listened": listened(c, " WHERE s.artist_id = ?", [eid]), **about("artist", eid)}
+            "listened": listened(c, " WHERE s.artist_id = ?", [eid]), **about(c, "artist", eid)}
 
 
 def api_album(eid):
@@ -330,7 +360,7 @@ def api_album(eid):
         "SELECT t.id, t.name, COUNT(*) c FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
         "WHERE s.album_id = ? GROUP BY t.id ORDER BY c DESC, t.name", (eid,))]
     return {**dict(a), "total": r["n"], "first_ts": r["f"], "last_ts": r["l"], "rank": rank, "tracks": tracks,
-            "listened": listened(c, " WHERE s.album_id = ?", [eid]), **about("album", eid)}
+            "listened": listened(c, " WHERE s.album_id = ?", [eid]), **about(c, "album", eid)}
 
 
 def api_track(eid):
@@ -346,7 +376,7 @@ def api_track(eid):
         "SELECT al.id, al.name, COUNT(*) c FROM scrobbles s JOIN albums al ON al.id = s.album_id "
         "WHERE s.track_id = ? GROUP BY al.id ORDER BY c DESC", (eid,))]
     return {**dict(a), "total": r["n"], "first_ts": r["f"], "last_ts": r["l"], "rank": rank, "albums": albums,
-            "listened": listened(c, " WHERE s.track_id = ?", [eid]), "mb": mb.info("track", eid)}
+            "listened": listened(c, " WHERE s.track_id = ?", [eid]), **about(c, "track", eid)}
 
 
 def api_search(q):
@@ -518,20 +548,17 @@ def sources(kind, eid):
         out.append({"key": "img", "label": "Cover" if kind == "album" else "Image", "status": st,
                     "detail": "set by you" if st == "custom" else None,
                     "queued": 1 if (kind, eid) in _queued else None})
-        # the About chain, in order: MusicBrainz, else Discogs, else Deezer. `shown` marks the one the page shows;
-        # the fallbacks are `needed` only while MusicBrainz has nothing
+        # the About chain, in order: each fills what the ones before it leave empty. `shown` marks those with data on the page
         d, z = discogs.entry(kind, eid), deezer.entry(kind, eid)
-        need = e["status"] != "ok"
         dg_status = "off" if discogs.off() else d["status"]
-        dz_status = "off" if deezer.off() else z["status"]
-        shown = "mb" if e["status"] == "ok" else "discogs" if dg_status == "ok" else "deezer" if dz_status == "ok" else None
-        out[0].update(chain=True, shown=shown == "mb")
-        out.append({"key": "discogs", "label": "Discogs", "status": dg_status, "chain": True, "needed": need,
-                    "shown": shown == "discogs", "when": _when(d.get("checked_at")), "queued": discogs.queued(kind, eid),
+        dz_shown = bool(deezer.info(kind, eid))
+        out[0].update(chain=True, shown=e["status"] == "ok")
+        out.append({"key": "discogs", "label": "Discogs", "status": dg_status, "chain": True,
+                    "shown": dg_status == "ok", "when": _when(d.get("checked_at")), "queued": discogs.queued(kind, eid),
                     "detail": "linked by you" if d.get("pinned") else d.get("url")})
-        out.append({"key": "deezer", "label": "Deezer", "status": dz_status, "chain": True, "needed": need,
-                    "shown": shown == "deezer", "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid),
-                    "detail": z.get("url")})
+        out.append({"key": "deezer", "label": "Deezer", "chain": True, "shown": dz_shown,
+                    "status": "off" if deezer.off() and not dz_shown else z["status"],
+                    "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid), "detail": z.get("url")})
         out.append(out.pop(1))   # the image after the chain
     else:
         # the cover a track shows is the one of its top album (the artist's image when that has none): it is part of
@@ -541,10 +568,14 @@ def sources(kind, eid):
         out.append({"key": "img", "label": "Cover", "status": _img_status(k, i),
                     "detail": "the album's cover" if k == "album" else "the artist's image",
                     "queued": q if q is not None else 1 if (k, i) in _queued else None})
-        for source, e in ext.entry(eid).items():
-            out.append({"key": source, "label": {"deezer": "Deezer", "itunes": "iTunes"}[source],
-                        "status": e["status"] if not ext.off() or e["status"] != "missing" else "off",
-                        "when": _when(e.get("checked_at")), "detail": e.get("album"), "queued": ext.queued(eid)})
+        z, dz_shown, x = deezer.entry(kind, eid), bool(deezer.info(kind, eid)), ext.entry(eid)["itunes"]
+        out[0].update(chain=True, shown=e["status"] == "ok")
+        out[1:1] = [{"key": "deezer", "label": "Deezer", "chain": True, "shown": dz_shown,
+                     "status": "off" if deezer.off() and not dz_shown else z["status"],
+                     "when": _when(z.get("checked_at")), "detail": z.get("url"), "queued": deezer.queued(kind, eid)},
+                    {"key": "itunes", "label": "iTunes", "chain": True, "shown": x["status"] == "ok",
+                     "status": x["status"] if not ext.off() or x["status"] != "missing" else "off",
+                     "when": _when(x.get("checked_at")), "detail": x.get("album"), "queued": ext.queued(eid)}]
     return {"sources": out, "busy": any(s["queued"] is not None for s in out)}
 
 
@@ -568,14 +599,10 @@ def refresh(kind, eid, bulk=False):
         refresh_image(kind, eid)
     if kind == "track" and not ext.off():
         ext.request(eid)
-    if kind in ("artist", "album"):
-        if mb.entry(kind, eid)["status"] != "ok":
-            _ask_fallbacks(kind, eid)   # MusicBrainz has nothing yet: all three are asked at once
-        else:
-            if mb_on:
-                _deferred.add((kind, eid))  # asked only if MusicBrainz now finds nothing (_after_mb)
-            if discogs.wanted(kind, eid):   # a pasted Discogs link is kept current anyway
-                discogs.request(kind, eid)
+    if mb_on and mb.entry(kind, eid)["status"] == "ok":
+        _deferred.add((kind, eid))      # the others follow its new answer, which may link their pages (_after_mb)
+    else:
+        _ask_fallbacks(kind, eid)       # MusicBrainz has nothing yet: all are asked at once
     return sources(kind, eid)
 
 
@@ -583,18 +610,17 @@ _deferred = set()
 
 
 def _ask_fallbacks(kind, eid):
-    if not discogs.off():
+    if kind in discogs.KINDS and not discogs.off():
         discogs.request(kind, eid)
     deezer.request(kind, eid)
 
 
 def _after_mb(kind, eid):
-    """A refreshed MusicBrainz answer is stored: when it is empty, the fallbacks are asked next. Runs before the
-    entry leaves the MusicBrainz queue, so the page never sees a moment with nothing queued."""
+    """A refreshed MusicBrainz answer is stored: the other sources are asked next. Runs before the entry leaves the
+    MusicBrainz queue, so the page never sees a moment with nothing queued."""
     if (kind, eid) in _deferred:
         _deferred.discard((kind, eid))
-        if mb.entry(kind, eid)["status"] != "ok":
-            _ask_fallbacks(kind, eid)
+        _ask_fallbacks(kind, eid)
 
 
 mb.AFTER_REFRESH.append(_after_mb)
@@ -736,6 +762,16 @@ class Handler(BaseHTTPRequestHandler):
                 res = admin.cleanup_counts(c)
             elif p == "/api/admin/compilations":
                 res = admin.compilations(c, flat)
+            elif p in ("/api/admin/discogs-candidates", "/api/admin/discogs-candidate"):
+                if flat.get("kind", "artist") not in discogs.KINDS:
+                    raise admin.Bad("kind must be artist or album")
+                try:
+                    res = (discogs.candidates(flat["kind"], int(flat["id"]), flat.get("q")) if p.endswith("s")
+                           else discogs.candidate(int(flat["id"]), int(flat["dgid"])))
+                except (ValueError, OSError, discogs.Refused) as e:
+                    raise admin.Bad(str(e))
+            elif p == "/api/admin/singles":
+                res = admin.singles(c, flat)
             elif p == "/api/admin/sources":
                 res = sources(_kind(flat.get("kind")), int(flat["id"]))
             elif p == "/api/admin/duplicates":

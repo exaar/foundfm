@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import admin  # noqa: E402
 import db  # noqa: E402
+import edits  # noqa: E402
 import ext  # noqa: E402
 import mb  # noqa: E402
 
@@ -237,6 +238,85 @@ class Compilations(Base):
         c = db.connect()
         self.assertEqual(admin.compilations(c, {})["total"], 0)
         c.close()
+
+
+class Singles(Base):
+    ROWS = [(1000, "Artist A", "One", "One"), (990, "Artist A", "Two", "Two"), (980, "Artist A", "Two", "B-side"),
+            (970, "Artist A", "Title", "Title"), (960, "Artist B", "Lone", "Lone"), (950, "Artist B", "Known", "Old"),
+            (940, "Artist A", "", "One")]
+    ME = [{"name": "Artist", "artist": {"id": "me"}}]
+
+    def rel(self, title, typ="Album", date="2020-01-01", secondary=(), by="me", status="Official"):
+        return {"title": title, "date": date, "status": status, "artist-credit": [{"artist": {"id": by}}],
+                "release-group": {"primary-type": typ, "secondary-types": list(secondary)}}
+
+    def setUp(self):
+        super().setUp()
+        saved, edits.EDITS_DB = edits.EDITS_DB, self.tmp / "edits.db"
+        self.addCleanup(setattr, edits, "EDITS_DB", saved)
+        admin._rows_cache.clear()
+        self.build()
+        self.tr, self.al = self.ids("tracks"), self.ids("albums")
+
+    def track(self, name, *releases):
+        self.store_mb("track", self.tr[name], {"title": name, "artist-credit": self.ME, "releases": list(releases)})
+
+    def groups(self, **q):
+        admin._rows_cache.clear()
+        c = db.connect()
+        try:
+            return {g["album"]: [m["track"] for m in g["members"]] for g in admin.singles(c, q)["items"]}
+        finally:
+            c.close()
+
+    def test_two_singles_of_an_album_are_offered_and_only_their_scrobbles_move(self):
+        self.track("One", self.rel("One", "Single"), self.rel("Big Album"), self.rel("Big Album (Deluxe Edition)", date="2021"))
+        self.track("Two", self.rel("Two", "Single"), self.rel("Big Album"))
+        self.assertEqual(self.groups(), {"Big Album": ["One", "Two"]})
+        self.assertEqual((self.groups(q="two"), self.groups(q="zzz")), ({"Big Album": ["One", "Two"]}, {}))
+        c = db.connect()
+        ops = admin.to_ops(c, [{"type": "set_album", "tracks": [m["track_id"]], "album_name": g["album"], "from_album_id": m["album_id"]}
+                               for g in admin.singles(c, {})["items"] for m in g["members"]])
+        c.close()
+        self.build([{"id": i, "type": t, "payload": p} for i, (t, p, _) in enumerate(ops, 1)])
+        c = sqlite3.connect(db.DB_PATH)
+        rows = c.execute("SELECT t.name, al.name FROM scrobbles s JOIN tracks t ON t.id = s.track_id JOIN artists ar "
+                         "ON ar.id = s.artist_id LEFT JOIN albums al ON al.id = s.album_id WHERE ar.name = 'Artist A' "
+                         "ORDER BY s.ts DESC").fetchall()
+        c.close()
+        self.assertEqual(rows, [("One", "Big Album"), ("Two", "Big Album"), ("B-side", "Two"), ("Title", "Title"), ("One", None)])
+
+    def test_one_track_is_offered_only_for_an_album_of_the_library(self):
+        self.track("Lone", self.rel("Lone", "Single"), self.rel("Elsewhere"))
+        self.assertEqual(self.groups(), {})
+        self.track("Lone", self.rel("Lone", "Single"), self.rel("Elsewhere"), self.rel("Known"))
+        admin._rel_cache.clear()
+        self.assertEqual(self.groups(), {"Known": ["Lone"]})
+
+    def test_a_single_of_the_library_is_not_taken_for_the_album(self):
+        self.track("One", self.rel("One", "Single"), self.rel("Two (Deluxe Edition)"))
+        self.assertEqual(self.groups(), {"Two": ["One"]})
+        self.store_mb("album", self.al["Two"], {"title": "Two", "release-group": {"primary-type": "Single"}})
+        self.assertEqual(self.groups(), {})
+
+    def test_samplers_live_albums_and_an_album_named_like_the_single_are_no_reason_to_move(self):
+        bad = [self.rel("Sampler", by=admin.VARIOUS_ARTISTS), self.rel("Someone's", by="other"), self.rel("Tour", secondary=["Live"]),
+               self.rel("Leak", status="Bootleg"), self.rel("Short", "EP")]
+        self.track("One", self.rel("One", "Single"), *bad)
+        self.track("Two", self.rel("Two", "Single"), *bad)
+        self.track("Title", self.rel("Title", "Single"), self.rel("Title"), self.rel("Box"))
+        self.track("B-side", self.rel("Two", "Single"), self.rel("Box"))
+        self.assertEqual(self.groups(), {})
+
+    def test_a_rejected_album_gives_way_to_the_next(self):
+        for name in ("One", "Two"):
+            self.track(name, self.rel(name, "Single"), self.rel("First", date="2019"), self.rel("Later", date="2022"))
+        self.assertEqual(self.groups(), {"First": ["One", "Two"]})
+        gkey = f"{self.ids('artists')['Artist A']}:{mb.album_key('First')}"
+        edits.dismiss("single", gkey)
+        self.assertEqual(self.groups(), {"Later": ["One", "Two"]})
+        edits.dismiss("single", gkey, back=True)
+        self.assertEqual(self.groups(), {"First": ["One", "Two"]})
 
 
 class MbMissing(Base):

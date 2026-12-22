@@ -7,6 +7,7 @@ import sqlite3
 import zlib
 import shutil
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
@@ -201,12 +202,43 @@ def mb_lookup(kind, text):
 
 
 def _primary(credit):
-    """The first credited artist of a MusicBrainz artist-credit -> {name, mbid} (guests stay in the title's world)."""
+    """The first credited artist of a MusicBrainz artist-credit -> {name, mbid} (guests stay in the title's world).
+    The artist's own name, but the credited one when the two are in different scripts: that is what the page shows."""
     for cr in credit or []:
         a = cr.get("artist") or {}
         if a.get("id"):
-            return {"name": a.get("name") or cr.get("name"), "mbid": a["id"]}
+            name, shown = a.get("name") or cr.get("name"), cr.get("name") or a.get("name")
+            return {"name": shown if _latin(name) != _latin(shown) else name, "mbid": a["id"]}
     return None
+
+
+def _latin(s):
+    return bool(re.search(r"[a-z]", unicodedata.normalize("NFKD", s or ""), re.I))
+
+
+def _in_library(c, a, credited, own):
+    """The library's artist for a MusicBrainz one: by its id from the export, its name, the id our lookup settled on
+    ("X feat. Y" entries aside; `own` = key of the present artist, preferred), then the credited name. -> row or None."""
+    row = (c.execute("SELECT id, key, name FROM artists WHERE mbid = ?", (a["mbid"],)).fetchone()
+           or c.execute("SELECT id, key, name FROM artists WHERE key = ?", (dbmod.norm(a["name"]),)).fetchone())
+    if row:
+        return row
+    ids = [i for i, m in _mbids(c, "artist").items() if m == a["mbid"]]
+    rows = [r for r in c.execute("SELECT a.id, a.key, a.name FROM artists a JOIN scrobbles s ON s.artist_id = a.id "
+                                 f"WHERE a.id IN ({','.join('?' * len(ids))}) GROUP BY a.id ORDER BY COUNT(*) DESC", ids)
+            if not mb._FEAT.search(r["name"])]
+    return (next((r for r in rows if r["key"] == own), None) or (rows[0] if rows else None)
+            or c.execute("SELECT id, key, name FROM artists WHERE key = ?", (dbmod.norm(credited),)).fetchone())
+
+
+def _known_target(c, t, credit, own):
+    """`t` with its artist replaced by the one the library already has ({name, mbid, key}), if any."""
+    a = t["artist"]
+    if not a or a["mbid"] == VARIOUS_ARTISTS:
+        return t
+    credited = next((cr.get("name") for cr in credit or [] if (cr.get("artist") or {}).get("id") == a["mbid"]), None)
+    hit = _in_library(c, a, credited or a["name"], own)
+    return {**t, "artist": {"name": hit["name"], "mbid": a["mbid"], "key": hit["key"]}} if hit else t
 
 
 def _credit_text(credit):
@@ -274,17 +306,15 @@ def relink_preview(c, kind, eid, key):
     elif kind == "album":
         e = _album(c, eid)
         out["from"] = {"name": e["name"], "artist": e["artist"]}
-        cur_mbid = c.execute("SELECT mbid FROM artists WHERE id = ?", (e["artist_id"],)).fetchone()[0]
+        out["to"] = t = _known_target(c, t, st["data"].get("artist-credit"), e["akey"])
         a = t["artist"]
-        out["other_artist"] = bool(a and a["mbid"] != VARIOUS_ARTISTS and a["mbid"] != cur_mbid
-                                   and dbmod.norm(a["name"]) != dbmod.norm(e["artist"]))
+        out["other_artist"] = bool(a and a["mbid"] != VARIOUS_ARTISTS and a.get("key") != e["akey"])
     else:
         e = _track(c, eid)
         out["from"] = {"name": e["name"], "artist": e["artist"]}
         out["albums"] = _release_options(st["data"])
-        a = t["artist"]
-        hit = a and c.execute("SELECT name FROM artists WHERE mbid = ? OR key = ?", (a["mbid"], dbmod.norm(a["name"]))).fetchone()
-        out["artist_in_library"] = hit["name"] if hit else None
+        out["to"] = t = _known_target(c, t, st["data"].get("artist-credit"), e["akey"])
+        out["artist_in_library"] = t["artist"]["name"] if (t["artist"] or {}).get("key") else None
     return out
 
 
@@ -302,6 +332,7 @@ def _relink_op(c, r):
                 f"Replace artist “{e['name']}” with “{t['name']}” (MusicBrainz)")
     if kind == "album":
         e = _album(c, eid)
+        t = _known_target(c, t, _answer(key)["data"].get("artist-credit"), e["akey"])
         move = bool(r.get("move_artist")) and t["artist"]
         return ("relink_album", {"a": e["akey"], "k": e["key"], "to": {"name": t["name"], "mbid": t["mbid"]},
                                  "artist": t["artist"] if move else None},
@@ -309,6 +340,7 @@ def _relink_op(c, r):
     e = _track(c, eid)
     if not t["artist"]:
         raise Bad("MusicBrainz sent no artist for that recording")
+    t = _known_target(c, t, _answer(key)["data"].get("artist-credit"), e["akey"])
     album = None
     if r.get("album_mbid"):
         album = next((o for o in _release_options(_answer(key)["data"]) if o["mbid"] == r["album_mbid"]), None)
@@ -476,6 +508,7 @@ def no_album(c, q):
 def cleanup_counts(c):
     """How much is left in every queue."""
     return {"noalbum": no_album(c, {"limit": 1})["total"], "comp": compilations(c, {"limit": 1})["total"],
+            "singles": singles(c, {"limit": 1})["total"],
             "dups": {k: len(duplicates(c, k)["groups"]) for k in ("artist", "album", "track")},
             "mb": {k: mb_missing(c, {"kind": k, "limit": 1})["total"] for k in ("artist", "album", "track")}}
 
@@ -580,6 +613,124 @@ def compilations(c, q):
     off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 50), 200)
     return {"total": len(items), "albums": len({i["album_id"] for i in items}), "scrobbles": sum(i["n"] for i in items),
             "with_suggestion": sum(1 for i in items if i["suggestion"]), "items": items[off:off + lim]}
+
+
+# ---------------------------------------------------------------- queues: singles that came out on an album later
+_rel_cache = {}   # (kind, id) -> (checked_at, what _album_type / _track_releases took from the stored answer)
+
+
+def _from_mb(m, kind, ids, take):
+    """id -> take(MusicBrainz answer) for the entities that have one; an answer is unpacked once."""
+    out, ids = {}, set(ids)
+    for lid, at in m.execute("SELECT local_id, checked_at FROM mb_raw WHERE kind = ? AND status = 'ok'", (kind,)).fetchall():
+        if lid not in ids:
+            continue
+        hit = _rel_cache.get((mb.MB_DB, kind, lid))
+        if not hit or hit[0] != at:
+            blob = m.execute("SELECT data FROM mb_raw WHERE kind = ? AND local_id = ?", (kind, lid)).fetchone()[0]
+            hit = _rel_cache[(mb.MB_DB, kind, lid)] = (at, take(json.loads(zlib.decompress(blob))))
+        out[lid] = hit[1]
+    return out
+
+
+def _album_type(d):
+    return (d.get("release-group") or {}).get("primary-type")
+
+
+def _track_releases(d):
+    """-> [(title, date, type, year the album first came out, or None when it is no ordinary official album by the
+    track's own artist)]"""
+    def artists(x):
+        return {(cr.get("artist") or {}).get("id") for cr in x.get("artist-credit") or []} - {None, VARIOUS_ARTISTS}
+    mine, out = artists(d), []
+    for r in d.get("releases") or []:
+        rg = r.get("release-group") or {}
+        album = rg.get("primary-type") == "Album" and mb._studio(r) and r.get("status") == "Official" and artists(r) & mine
+        first = (rg.get("first-release-date") or r.get("date") or "")[:4]
+        out.append((r.get("title") or "", r.get("date") or "", rg.get("primary-type"), first if album else None))
+    return out
+
+
+def _single_rows(c):
+    """-> (tracks filed under a single, each with the albums it came out on: {album_key: (title, date, year)}; ids of the
+    library's albums that are singles). No request."""
+    if not mb.MB_DB.exists():
+        return [], set()
+    rows = c.execute(
+        "SELECT t.id tid, t.name tname, ar.id aid, ar.name artist, al.id alid, al.name alname, COUNT(*) n "
+        "FROM scrobbles s JOIN tracks t ON t.id = s.track_id JOIN artists ar ON ar.id = s.artist_id "
+        "JOIN albums al ON al.id = s.album_id GROUP BY t.id, al.id").fetchall()
+    m = sqlite3.connect(f"file:{mb.MB_DB.as_posix()}?mode=ro", uri=True)
+    try:
+        types = _from_mb(m, "album", {r["alid"] for r in rows}, _album_type)
+        rows = [r for r in rows if types.get(r["alid"]) in (None, "Single")]
+        releases = _from_mb(m, "track", {r["tid"] for r in rows}, _track_releases)
+    finally:
+        m.close()
+    out = []
+    for r in rows:
+        here, rels = mb.album_key(r["alname"]), releases.get(r["tid"]) or []
+        named = {typ for title, _d, typ, _a in rels if mb.album_key(title) == here}
+        if named & {"Album", "EP"} or (types.get(r["alid"]) or ("Single" if "Single" in named else None)) != "Single":
+            continue   # an album of that name exists: the track is in its place
+        albums = {}
+        for title, date, _typ, year in rels:
+            k = mb.album_key(title)
+            if year is not None and k and (k not in albums or (date or "9999") < (albums[k][1] or "9999")):
+                albums[k] = (title, date, year)
+        if albums:
+            out.append({"track_id": r["tid"], "track": r["tname"], "artist_id": r["aid"], "artist": r["artist"],
+                        "album_id": r["alid"], "album": r["alname"], "n": r["n"], "albums": albums})
+    return out, {i for i, typ in types.items() if typ == "Single"}
+
+
+def _single_groups(c):
+    """[{the album, members: tracks now on singles}]: at least two of them, or one when the library has the album.
+    A track is offered for one album only: the one the library has, then the one with most of them, then the earliest."""
+    no, skip, by_artist = edits.dismissed("single"), _placeholder_albums(c), _artist_albums(c)
+    names = {i: n for i, n in c.execute("SELECT id, name FROM albums")}
+    left = {}
+    rows, single_ids = _queue("singles", lambda: _single_rows(c))
+    for r in rows:
+        for k, (title, _date, year) in r["albums"].items():
+            gkey = f"{r['artist_id']}:{k}"
+            if gkey in no:
+                continue
+            al = by_artist.get((r["artist_id"], k))
+            al = None if al in skip or al in single_ids else al
+            g = left.setdefault(gkey, {"kind": "single", "gkey": gkey, "artist_id": r["artist_id"], "artist": r["artist"],
+                                       "album_id": al, "album": names[al] if al else title, "year": year, "members": []})
+            g["year"] = min(g["year"] or "9999", year or "9999")
+            g["members"].append(r)
+    out, taken = [], set()
+
+    def rank(g):
+        return g["album_id"] is None, -len({r["track_id"] for r in g["members"]}), g["year"], g["gkey"]
+    while left:
+        g = left.pop(min(left, key=lambda k: rank(left[k])))
+        g["members"] = [r for r in g["members"] if (r["track_id"], r["album_id"]) not in taken]
+        if len({r["track_id"] for r in g["members"]}) < (1 if g["album_id"] else 2):
+            continue
+        taken |= {(r["track_id"], r["album_id"]) for r in g["members"]}
+        for other in left.values():
+            other["members"] = [r for r in other["members"] if (r["track_id"], r["album_id"]) not in taken]
+        g["year"] = g["year"].replace("9999", "")
+        g["members"] = [{k: r[k] for k in ("track_id", "track", "album_id", "album", "n")}
+                        for r in sorted(g["members"], key=lambda r: (-r["n"], r["track"].casefold()))]
+        out.append(g)
+    out.sort(key=lambda g: (-len(g["members"]), -sum(r["n"] for r in g["members"]), g["artist"].casefold()))
+    return out
+
+
+def singles(c, q):
+    items = _single_groups(c)
+    search = dbmod.fold((q.get("q") or "").strip())
+    if search:
+        items = [g for g in items if any(search in dbmod.fold(x) for x in
+                                         (g["artist"], g["album"], *(r["track"] for r in g["members"])))]
+    off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 50), 200)
+    return {"total": len(items), "tracks": len({r["track_id"] for g in items for r in g["members"]}),
+            "items": items[off:off + lim]}
 
 
 # ---------------------------------------------------------------- queues: duplicates

@@ -360,12 +360,13 @@ def _clean(name):
 
 
 def _target_artist(lib, to, force=False):
-    """Key of the artist a MusicBrainz link points at: the one already carrying that MBID, else the one of that name,
-    else a new one. A missing MBID on an existing artist is filled in (force: replaced, the link was chosen by hand)."""
+    """Key of the artist a MusicBrainz link points at: the one the op names by key (the library had it), else the one
+    already carrying that MBID, else the one of that name, else a new one. A missing MBID on an existing artist is filled in (force: replaced, the link was chosen by hand)."""
     name, mbid = _clean(to.get("name")), to.get("mbid") or None
     if not name:
         raise ValueError("artist name is empty")
-    ak = next((k for k, v in lib.artists.items() if mbid and v[1] == mbid), None) or norm(name)
+    ak = to.get("key") if to.get("key") in lib.artists else None
+    ak = ak or next((k for k, v in lib.artists.items() if mbid and v[1] == mbid), None) or norm(name)
     if ak not in lib.artists:
         lib.artists[ak] = [name, mbid]
     elif mbid and (force or not lib.artists[ak][1]):

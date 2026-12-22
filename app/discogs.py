@@ -97,18 +97,26 @@ def _note_limit(headers):
         STATE["last_error"] = f"rate limit nearly used up ({left} left), waiting {WINDOW}s"
 
 
-def _get(path, params=None):
-    """One rate-limited GET -> parsed JSON, or None for 404. Waits on 429 / 5xx, raises Refused on 401 / 403."""
+_turn = threading.Lock()   # the worker and the page picker share one rate limit
+
+
+def _get(path, params=None, patience=None):
+    """One rate-limited GET -> parsed JSON, or None for 404. Waits on 429 / 5xx, raises Refused on 401 / 403.
+    patience: seconds somebody at the page is ready to wait; ValueError when it takes longer."""
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     while True:
         if STATE["refused"]:
             raise Refused("Discogs refused the token")
-        now = time.monotonic()
-        wait = max(_backoff[0] - now, _last[0] + GAP - now)
+        with _turn:
+            now = time.monotonic()
+            wait = max(_backoff[0] - now, _last[0] + GAP - now)
+            if wait <= 0:
+                _last[0] = now
         if wait > 0:
+            if patience is not None and wait > patience:
+                raise ValueError("Discogs is busy. Try again in a minute.")
             time.sleep(min(wait, 10))
             continue
-        _last[0] = now
         STATE["requests"] += 1
         _recent.append(now)
         # evidence for the rate rule: the most requests started inside any 60-second window
@@ -199,6 +207,69 @@ def match_album(album, artist):
     if len(hits) == 1:
         return "release", hits[0]["id"]
     return "ambiguous"
+
+
+# ---------------------------------------------------------------- choosing a page by hand
+PATIENCE = 8
+
+
+def candidates(kind, lid, text=""):
+    """Discogs pages to choose from, equal names first. text: another spelling, or a pasted link.
+    -> {items: [{type, id, url, name, note, same}], current: url or None, pinned}. Nothing is stored."""
+    if off() or STATE["refused"]:
+        raise ValueError("Discogs is off: set discogs_token (see README)")
+    job = _job_for(kind, lid)
+    if not job:
+        raise ValueError("not in the library")
+    (name, artist), text = job, (text or "").strip()
+
+    def search(typ, **q):
+        return [it for it in (_get("/database/search", {"type": typ, "per_page": 25, **q}, PATIENCE) or {}).get("results") or []
+                if it.get("id")]
+
+    def item(typ, it, same):
+        about = [str(it.get("year") or ""), it.get("country"), ", ".join((it.get("format") or [])[:2]), (it.get("label") or [None])[0]]
+        return {"type": typ, "id": it["id"], "url": page_url(typ, it["id"]), "name": it.get("title") or "", "same": same,
+                "note": " · ".join(x for x in about if x)}
+    if "discogs.com/" in text:
+        typ, i = parse_url(kind, text)
+        d = _get(f"/{typ}s/{i}", None, PATIENCE)
+        if not d:
+            raise ValueError("Discogs has no such page")
+        who = _credit(d.get("artists"))
+        items = [item(typ, {"id": i, "title": d.get("name") or f"{who} - {d.get('title')}", "year": d.get("year"),
+                            "country": d.get("country")}, True)]
+    elif kind == "artist":
+        items = [item("artist", it, name_key(it.get("title")) == name_key(text or name)) for it in search("artist", q=text or name)]
+    else:
+        q = {"q": text} if text else {"artist": artist, "release_title": _plain(name)}
+        masters = search("master", **q)
+        known = {it["id"] for it in masters}
+        items = [item("master", it, _same_album(it, artist, name)) for it in masters]
+        items += [item("release", it, _same_album(it, artist, name)) for it in search("release", **q) if it.get("master_id") not in known]
+    items.sort(key=lambda it: not it["same"])
+    e = entry(kind, lid)
+    return {"items": items[:max(8, min(15, sum(it["same"] for it in items)))], "current": e.get("url"), "pinned": e["pinned"]}
+
+
+def candidate(lid, dgid):
+    """What tells one artist from a namesake -> {note, mine: titles of the library found among the releases}."""
+    a = _get(f"/artists/{int(dgid)}", None, PATIENCE)
+    if not a:
+        return {"note": "", "mine": []}
+    d = _artist_data(a)
+    r = _get(f"/artists/{int(dgid)}/releases", {"per_page": 100}, PATIENCE) or {}
+    c = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    try:
+        ours = {mb.album_key(n): n for t in ("tracks", "albums") for n, in c.execute(f"SELECT name FROM {t} WHERE artist_id = ?", (lid,))}
+    finally:
+        c.close()
+    keys = dict.fromkeys(mb.album_key(x.get("title")) for x in r.get("releases") or [])
+    n = (r.get("pagination") or {}).get("items") or len(keys)
+    titles = dict.fromkeys(x["title"] for x in r.get("releases") or [] if x.get("title"))
+    note = [f"{n} release{'' if n == 1 else 's'}", d["realname"],
+            " ".join((d["profile"] or "").split())[:160] or ", ".join(d["members"][:4]) or ", ".join(list(titles)[:4])]
+    return {"note": " · ".join(x for x in note if x), "mine": [ours[k] for k in keys if k and k in ours]}
 
 
 # ---------------------------------------------------------------- what is kept (CC0 fields only, trimmed)
@@ -370,9 +441,15 @@ def lookup(out, kind, lid):
         data = fetch(dgtype, dgid)
         store(out, kind, lid, dgtype, dgid, "ok" if data else "none", data)
         return
-    hit = match_artist(name) if kind == "artist" else match_album(name, artist)
-    if isinstance(hit, tuple):
+    data = None
+    for hit in linked(kind, lid)[:3]:   # MusicBrainz knows the page: no search
         data = fetch(*hit)
+        if data:
+            break
+    else:
+        hit = match_artist(name) if kind == "artist" else match_album(name, artist)
+    if isinstance(hit, tuple):
+        data = data or fetch(*hit)
         if data:
             store(out, kind, lid, hit[0], hit[1], "ok", data)
             return
@@ -428,13 +505,29 @@ def _jobs():
     return [(k, i) for k, i, _n in rows]
 
 
-def wanted(kind, lid):
-    """Refresh data asks Discogs only where it is the fallback: MusicBrainz found nothing, or a link was pasted."""
+def linked(kind, lid):
+    """Discogs pages MusicBrainz links this artist / album to -> [(type, id)]."""
+    out = []
+    for li in (mb.info(kind, lid) or {}).get("links") or []:
+        try:
+            out.append(parse_url(kind, li["url"]))
+        except ValueError:
+            pass
+    return out
+
+
+def on_view(kind, lid):
+    """A page MusicBrainz has data for is open: what Discogs adds is fetched now, not in the background (it could be
+    shown for six hours only). Asked when it never was, or when MusicBrainz has linked another page since.
+    -> True while an answer is on its way."""
     if off() or kind not in KINDS:
         return False
-    if mb.entry(kind, lid)["status"] == "none":
-        return True
-    return entry(kind, lid).get("pinned", False)
+    if queued(kind, lid) is None:
+        e, pages = entry(kind, lid), linked(kind, lid)
+        newer = (mb.entry(kind, lid).get("checked_at") or 0) > (e.get("checked_at") or 0)
+        if e["status"] != "missing" and not (pages and newer and not e.get("pinned")):
+            return False
+    return request(kind, lid) is not None
 
 
 def request(kind, lid):
@@ -545,7 +638,7 @@ def entry(kind, lid):
 
 
 def info(kind, lid):
-    """Display-ready Discogs data for the About block (shown only where MusicBrainz has none), or None."""
+    """Display-ready Discogs data for the About block (beside or instead of MusicBrainz), or None."""
     if kind not in KINDS or not dbmod.DG_DB.exists():
         return None
     c = _ro()
@@ -571,13 +664,14 @@ def fresh(kind, lid, data):
 
 
 def prune(out):
-    """The terms allow keeping Discogs data only as long as it is needed: drop the answers for artists / albums
-    MusicBrainz has found since (a pasted link stays). -> how many were dropped."""
+    """The terms allow keeping Discogs data only as long as it is needed: beside a MusicBrainz answer it is fetched when
+    its page opens, so there an answer too old to be shown is dropped (a pasted link stays). -> how many were dropped."""
     c = dbmod.connect()
     try:
         gone = c.execute("SELECT d.kind, d.local_id FROM dg.dg_raw d JOIN mb.mb_raw r ON r.kind = d.kind "
-                         "AND r.local_id = d.local_id AND r.status = 'ok' WHERE NOT EXISTS (SELECT 1 FROM dg.dg_pin p "
-                         "WHERE p.kind = d.kind AND p.local_id = d.local_id)").fetchall()
+                         "AND r.local_id = d.local_id AND r.status = 'ok' WHERE d.status = 'ok' AND d.checked_at < ? "
+                         "AND NOT EXISTS (SELECT 1 FROM dg.dg_pin p WHERE p.kind = d.kind AND p.local_id = d.local_id)",
+                         (time.time() - FRESH,)).fetchall()
     finally:
         c.close()
     for kind, lid in gone:

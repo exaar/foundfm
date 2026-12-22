@@ -165,6 +165,8 @@ class TestPreviewAndOp(Base):
         self.build()
         self.c = sqlite3.connect(db.DB_PATH)
         self.c.row_factory = sqlite3.Row
+        self.c.execute("ATTACH DATABASE ':memory:' AS mb")
+        self.c.execute("CREATE TABLE mb.mb_raw (kind TEXT, local_id INTEGER, mbid TEXT, status TEXT)")
         self.enabled = mb.STATE.get("enabled_worker")
         mb.STATE["enabled_worker"] = True
         mb.ADHOC.clear()
@@ -214,6 +216,50 @@ class TestPreviewAndOp(Base):
         t = admin.relink_targets(c, [(typ, payload, label)])
         c.close()
         self.assertEqual([x["kind"] for x in t], ["track", "artist", "album"])
+
+    def relink(self, track, main, credited):
+        """Replace a track with a recording by the artist `main`, credited as `credited` -> (preview, artists after)."""
+        rec = {**REC, "artist-credit": [{"name": credited, "joinphrase": "", "artist": {"id": A1, "name": main}}]}
+        key, tid = self.answer("recording", rec), self.tid(track)
+        p = admin.relink_preview(self.c, "track", tid, key)
+        typ, payload, _ = admin.to_ops(self.c, [{"type": "relink", "kind": "track", "id": tid, "key": key, "album_mbid": R1}])[0]
+        ops = [self.op(1, "rename", kind="artist", a="skillet", name="Shown Name"), self.op(2, typ, **payload)]
+        self.c.commit()
+        self.build(ops)
+        return p, {r[0]: r[1] for r in self.q("SELECT key, mbid FROM artists")}
+
+    def looked_up(self, key, mbid):
+        i = self.c.execute("SELECT id FROM artists WHERE key = ?", (key,)).fetchone()[0]
+        self.c.execute("INSERT INTO mb.mb_raw VALUES ('artist', ?, ?, 'ok')", (i, mbid))
+
+    def test_an_artist_the_lookup_identified_keeps_the_track(self):
+        self.looked_up("skillet", A1)      # no id in the export, the name on MusicBrainz is in another script
+        p, artists = self.relink("monster", "名前", "Some Band")
+        self.assertEqual((p["to"]["artist"]["name"], p["artist_in_library"]), ("Skillet", "Skillet"))
+        self.assertEqual(set(artists), {"linkin park", "linkinpark", "skillet"})     # no new artist, even after a rename
+        self.assertEqual(artists["skillet"], A1)
+
+    def test_the_credited_name_finds_the_artist_too(self):
+        p, artists = self.relink("numb", "名前", "Skillet")
+        self.assertEqual(p["artist_in_library"], "Skillet")
+        self.assertNotIn("名前", artists)
+
+    def test_a_new_artist_gets_the_name_the_page_shows(self):
+        p, artists = self.relink("monster", "名前", "Some Band")
+        self.assertIsNone(p["artist_in_library"])
+        self.assertIn("some band", artists)
+        self.assertEqual(admin._primary([{"name": "B.", "artist": {"id": A1, "name": "Bänd"}}])["name"], "Bänd")
+
+    def test_a_guest_entry_is_not_taken_for_the_artist(self):
+        self.c.execute("UPDATE artists SET name = 'Skillet feat. Guest' WHERE key = 'skillet'")
+        self.looked_up("skillet", A1)
+        self.assertIsNone(self.relink("monster", "Main", "Main")[0]["artist_in_library"])
+
+    def test_album_of_an_identified_artist_offers_no_move(self):
+        self.looked_up("skillet", A1)
+        rel = {"id": R1, "title": "Disc", "artist-credit": [{"name": "Some Band", "joinphrase": "", "artist": {"id": A1, "name": "名前"}}]}
+        al = self.c.execute("SELECT id FROM albums WHERE key = 'awake'").fetchone()[0]
+        self.assertFalse(admin.relink_preview(self.c, "album", al, self.answer("release", rel))["other_artist"])
 
     def test_album_not_among_the_releases_is_refused(self):
         key = self.answer("recording", REC)

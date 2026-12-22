@@ -75,10 +75,11 @@ function review() {
 let COUNTS = null, Q = {}, NOW = {};   // Q: the open queue's query; NOW: its items by key
 const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
 const href = o => { const p = new URLSearchParams(); Object.entries({ ...Q, page: '', ...o }).forEach(([k, v]) => v && p.set(k, v)); return `#/cleanup?${p}`; };
-const TABS = [['noalbum', 'Without album'], ['comp', 'On compilations'], ['dups', 'Duplicates'], ['mb', 'No MusicBrainz match']];
+const TABS = [['noalbum', 'Without album'], ['comp', 'On compilations'], ['singles', 'Singles'], ['dups', 'Duplicates'], ['mb', 'No MusicBrainz match']];
 const HINT = {
   noalbum: 'Click a row to accept the suggested album, or <b>Choose</b> another one.',
   comp: 'These plays are filed under a “Best of” or a sampler. Click a row to move them to the original album.',
+  singles: 'These tracks are filed under singles, and later came out on an album. Click a card to move them to it.',
   dups: 'Click the correct name: the others will be merged into it. A name that does not belong stays out with <b>Keep apart</b>.',
   mb: 'MusicBrainz does not know these names. Often it is a typo or a duplicate: rename it, merge it, or link the right page.',
 };
@@ -104,8 +105,8 @@ async function page(token, q) {
   if (Q.tab === 'dups' || Q.tab === 'mb') Q.kind = KINDS.some(([k]) => k === (Q.kind || was.kind)) ? Q.kind || was.kind : 'artist';
   F.saved.set('cleanup', { tab: Q.tab, sug: Q.sug, kind: Q.kind || was.kind });
   const body = await queue();
-  const tools = Q.tab === 'noalbum' || Q.tab === 'comp' ? seg('sug', Q.sug || '', [['', 'All'], ['yes', 'With a suggestion'], ['no', 'No suggestion']]) : seg('kind', Q.kind, KINDS, Q.tab);
-  const what = { noalbum: 'track or artist', comp: 'track, artist or album' }[Q.tab] || 'name';
+  const tools = Q.tab === 'noalbum' || Q.tab === 'comp' ? seg('sug', Q.sug || '', [['', 'All'], ['yes', 'With a suggestion'], ['no', 'No suggestion']]) : Q.tab === 'singles' ? '' : seg('kind', Q.kind, KINDS, Q.tab);
+  const what = { noalbum: 'track or artist', comp: 'track, artist or album', singles: 'track, artist or album' }[Q.tab] || 'name';
   return `<div class="cu-top"><div class="seg tabs">${TABS.map(([t, l]) => `<a class="segb ${t === Q.tab ? 'on' : ''}" href="#/cleanup?tab=${t}" data-ct="${t}">${l}${count(tabCount(t))}</a>`).join('')}</div>
       <p>${HINT[Q.tab]}</p></div>
     <div class="cu-tools"><input type="text" class="fc-q" id="cuq" value="${esc(Q.q || '')}" placeholder="Search ${what}" autocomplete="off" spellcheck="false" aria-label="Search">${tools}<div id="cu-info">${body.info}</div></div>
@@ -113,7 +114,7 @@ async function page(token, q) {
 }
 async function queue() {
   DRAW.clear(); NOW = {};
-  return { noalbum: noAlbum, comp: compilations, dups: duplicates, mb: noMatch }[Q.tab]();
+  return { noalbum: noAlbum, comp: compilations, singles, dups: duplicates, mb: noMatch }[Q.tab]();
 }
 const show = (key, item, draw) => { NOW[key] = item; DRAW.set(key, () => draw(key, item)); return draw(key, item); };
 const ask = extra => ({ limit: PS, offset: +(Q.page || 0) * PS, q: Q.q, ...extra });
@@ -160,6 +161,31 @@ async function compilations() {
     html: d.items.length ? `<div class="cu-grid">${d.items.map(it => show(`co:${it.track_id}:${it.album_id}`, it, albumRow)).join('')}</div>${pager(d.total)}` : nothing() };
 }
 
+/* ---------------------------------------------------------------- singles that came out on an album */
+const sid = m => `${m.track_id}:${m.album_id}`;
+function toAlbum(key, left) {
+  const g = NOW[key], go = g.members.filter(m => !left.includes(sid(m)));
+  return stage(key, go.length ? { sort: ORDER.set_album, artistId: g.artist_id, left, from: `${go.map(m => m.track).join(', ')} — ${g.artist}`, to: g.album,
+    ops: go.map(m => ({ type: 'set_album', tracks: [m.track_id], album_id: g.album_id, album_name: g.album_id ? null : g.album, scope: 'missing', from_album_id: m.album_id })) } : null);
+}
+function singleCard(key, g) {
+  const st = STAGE.get(key), many = g.members.length > 1;
+  return `<div class="cu-dup si${st ? ' on' : ''}" data-k="${esc(key)}"><button type="button" class="mark" data-cu="album" aria-pressed="${!!st}" aria-label="Move ${g.members.length} to ${esc(g.album)}"></button>
+    <div class="cu-dh"><span>${link('artist', g.artist_id, g.artist)}</span><button type="button" class="lnk" data-cu="nodup">Not this album</button></div>
+    <div class="si-al">${g.album_id ? art('album', g.album_id, g.album, 'sq', 64) : '<span class="art sq new"><span class="ini">♪</span></span>'}
+      <span class="tx"><b>${g.album_id ? link('album', g.album_id, g.album) : esc(g.album)}</b><i>${[g.year, g.album_id ? 'in your library' : 'new in your library'].filter(Boolean).join(' · ')}</i></span></div>
+    ${g.members.map(m => {
+      const out = st?.left.includes(sid(m)), own = m.album.toLowerCase() === m.track.toLowerCase();
+      return `<div class="cu-m${out ? ' gone' : ''}">${art('album', m.album_id, m.album, 'sq', 40)}<span class="tx"><b>${link('track', m.track_id, m.track)}</b><i>${own ? 'Single' : `On “${esc(m.album)}”`} · ${plural(m.n, 'play')}</i></span><em>${st ? (out ? 'stays' : 'moves') : ''}</em>
+        ${many ? `<button type="button" class="cu-btn" data-cu="leave" data-id="${sid(m)}">${out ? 'Take back' : 'Leave out'}</button>` : ''}</div>`;
+    }).join('')}</div>`;
+}
+async function singles() {
+  const d = await F.api('/api/admin/singles', ask());
+  return { info: `<span>${plural(d.tracks, 'track')} for ${plural(d.total, 'album')}.</span>${d.items.length ? '<button type="button" class="cu-btn" data-cu="page">Accept all on this page</button>' : ''}`,
+    html: d.items.length ? `<div class="cu-cards">${d.items.map(g => show(`si:${g.gkey}`, g, singleCard)).join('')}</div>${pager(d.total)}` : nothing() };
+}
+
 /* ---------------------------------------------------------------- duplicates */
 const APART = new Set();   // `${group key}:${id}` left out of its merge
 const apart = (key, m) => APART.has(`${key}:${m.id}`);
@@ -190,10 +216,10 @@ async function duplicates() {
 
 /* ---------------------------------------------------------------- no MusicBrainz match */
 const DG = { ok: ['Discogs ✓', 'ok', 'Discogs found it; its data shows in About'], none: ['Discogs ✗', 'no', 'Discogs found nothing either'],
-  ambiguous: ['Discogs ?', 'no', 'Discogs has several candidates and none was picked: open the page and link the right one'] };
+  ambiguous: ['Discogs ?', 'no', 'Discogs has several candidates and none was picked: click to choose'] };
 function matchRow(key, it) {
   const st = STAGE.get(key), [l, c, t] = DG[it.discogs] || ['Discogs …', 'q', 'Discogs is not asked yet'];
-  const dg = !it.discogs && !it.asks ? '' : it.discogs_url ? `<a class="src-p ${c}" href="${esc(it.discogs_url)}" target="_blank" rel="noopener noreferrer" title="${esc(t)}">${l}</a>` : `<span class="src-p ${c}" title="${esc(t)}">${l}</span>`;
+  const dg = !it.discogs && !it.asks ? '' : it.discogs === 'ambiguous' ? `<button type="button" class="src-p ${c}" data-ad="dglink" data-kind="${it.kind}" data-id="${it.id}" data-name="${esc(it.name)}" data-artist="${esc(it.artist || '')}" title="${esc(t)}">${l}</button>` : it.discogs_url ? `<a class="src-p ${c}" href="${esc(it.discogs_url)}" target="_blank" rel="noopener noreferrer" title="${esc(t)}">${l}</a>` : `<span class="src-p ${c}" title="${esc(t)}">${l}</span>`;
   const b = (act, label, title) => `<button type="button" class="cu-btn" data-cu="${act}" title="${title}">${label}</button>`;
   return `<div class="cu-row mb${st ? ' on' : ''}" data-k="${esc(key)}">${art(it.kind, it.id, it.name, it.kind === 'artist' ? 'round' : 'sq', 44)}
     <span class="tx"><b>${link(it.kind, it.id, it.name)}</b><i>${it.artist ? `${it.artist_id ? link('artist', it.artist_id, it.artist) : esc(it.artist)} · ` : ''}${plural(it.n, 'play')}</i></span>
@@ -250,7 +276,8 @@ const H = {
     let skipped = 0;
     for (const [key, it] of Object.entries(NOW)) {
       if (STAGE.has(key)) continue;
-      if (Q.tab === 'dups') { const ids = it.members.map(m => `${it.kind}:${m.id}`); if ([...STAGE.values()].some(s => s.ids?.some(i => ids.includes(i)))) skipped++; else mergeInto(key, it.pick ?? it.members[0].id); }
+      if (Q.tab === 'singles') toAlbum(key, []);
+      else if (Q.tab === 'dups') { const ids = it.members.map(m => `${it.kind}:${m.id}`); if ([...STAGE.values()].some(s => s.ids?.some(i => ids.includes(i)))) skipped++; else mergeInto(key, it.pick ?? it.members[0].id); }
       else if (it.suggestion) accept(key);
     }
     if (skipped) A.toast(`${plural(skipped, 'group')} left out: a name in them is already in another marked merge.`, { warn: true, ms: 6000 });
@@ -263,6 +290,11 @@ const H = {
     const id = +b.dataset.id;
     APART.delete(`${key}:${id}`);
     if (STAGE.get(key)?.keep === id) stage(key, null); else { mergeInto(key, id); redraw(key); }
+  },
+  album(b, key) { if (STAGE.has(key)) stage(key, null); else toAlbum(key, []); },
+  leave(b, key) {
+    const left = STAGE.get(key)?.left || [], i = b.dataset.id;
+    toAlbum(key, left.includes(i) ? left.filter(x => x !== i) : [...left, i]);
   },
   apart(b, key) {
     const k = `${key}:${b.dataset.id}`, st = STAGE.get(key);

@@ -266,22 +266,55 @@ function relinkDialog(kind, id, name, artist) {
   go.addEventListener('click', lookup);
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookup(); } });
 }
+// the pages Discogs has under that name, in the list of the merge dialog; what tells namesakes apart comes in row by row
 function discogsDialog(kind, id, name, artist) {
-  const pages = kind === 'artist' ? '<b>artist</b> page' : '<b>master</b> or <b>release</b> page';
+  let chosen = null, pinned = false, mine = 0;
   const now = artist ? `${esc(name)} <span class="muted">— ${esc(artist)}</span>` : esc(name);
-  modal('Link a Discogs page', `<p style="margin:0 0 10px">MusicBrainz has no match for <b>${now}</b>. Paste the Discogs link of the right ${kind} (an ${pages}); FoundFM shows what Discogs has for it in About. Nothing in your library is renamed. An empty link goes back to automatic matching.</p>
-    <div class="rl-row"><input type="text" id="dgurl" placeholder="https://www.discogs.com/${kind === 'artist' ? 'artist' : 'master'}/…" autocomplete="off"></div>
-    <div id="dgres" class="rl-res"></div>`, [
+  const use = async (el, url) => {
+    try { await post('/api/admin/discogs-link', { kind, id, url }); }
+    catch (e) { $('#dgres', el).innerHTML = `<span class="rl-err">${esc(e.message)}</span>`; return; }
+    m.close();
+    toast('Asking Discogs…', { ms: 3000 });
+    const s = document.querySelector('.srcs');
+    if (s) loadSources(s, ['refresh']); else F.rerender();
+  };
+  const m = modal('Choose the Discogs page', `<p style="margin:0 0 10px">Which one is <b>${now}</b>? About shows what Discogs has for it; nothing in your library is renamed.</p>
+    <input type="search" class="pk-in" placeholder="Another spelling, or a Discogs link" autocomplete="off"><div class="pk-list dg"></div><div id="dgres" class="muted" style="margin-top:10px;font-size:13px"></div>`, [
+    { label: 'Match automatically', onClick: ({ el }) => use(el, '') },
     { label: 'Cancel', onClick: ({ close }) => close() },
-    { label: 'Use this page', cls: 'pri', onClick: async ({ close, el }) => {
-      try { await post('/api/admin/discogs-link', { kind, id, url: $('#dgurl', el).value.trim() }); }
-      catch (e) { $('#dgres', el).innerHTML = `<p class="rl-err" style="margin:0">${esc(e.message)}</p>`; return; }
-      close();
-      toast('Asking Discogs…', { ms: 3000 });
-      const s = document.querySelector('.srcs');
-      if (s) loadSources(s, true);
-    } },
+    { label: 'Use this page', cls: 'pri', onClick: ({ el }) => chosen && use(el, chosen) },
   ]);
+  const input = $('.pk-in', m.el), list = $('.pk-list', m.el), res = $('#dgres', m.el), ok = $('.mact .pri', m.el), auto = $('.mact button', m.el);
+  const sync = () => {
+    ok.disabled = !chosen; auto.hidden = !pinned;
+    list.querySelectorAll('button').forEach(b => b.classList.toggle('sel', b.dataset.url === chosen));
+    res.innerHTML = chosen ? `<a class="lnk" href="${esc(chosen)}" target="_blank" rel="noopener noreferrer">Open this page on Discogs</a>` : '';
+  };
+  const load = async () => {
+    const run = ++mine, gone = () => run !== mine || !m.el.isConnected;
+    chosen = null; sync();
+    list.innerHTML = '<div class="muted" style="padding:8px 12px">Asking Discogs…</div>';
+    let d;
+    try { d = await F.api('/api/admin/discogs-candidates', { kind, id, q: input.value.trim() }); }
+    catch (e) { if (!gone()) list.innerHTML = `<div class="rl-err" style="padding:8px 12px">${esc(e.message)}</div>`; return; }
+    if (gone()) return;
+    pinned = d.pinned;
+    list.innerHTML = d.items.map(it => `<button type="button" data-url="${esc(it.url)}" data-dg="${it.id}"><span class="tx"><b>${esc(it.name)}</b><i>${esc(it.note) || (kind === 'artist' ? '…' : '')}</i></span><span class="own"></span></button>`).join('')
+      || '<div class="muted" style="padding:8px 12px">Nothing found: try another spelling</div>';
+    if (d.items.some(it => it.url === d.current)) chosen = d.current;
+    sync();
+    if (kind !== 'artist') return;
+    for (const b of list.querySelectorAll('button')) {
+      const x = await F.api('/api/admin/discogs-candidate', { id, dgid: b.dataset.dg }).catch(e => ({ note: e.message, mine: [] }));
+      if (gone()) return;
+      const i = $('i', b), own = $('.own', b);
+      i.textContent = x.note; i.title = x.note;
+      if (x.mine.length) { own.textContent = `${x.mine.length} in your library`; own.title = x.mine.join(', '); }
+    }
+  };
+  input.addEventListener('input', debounce(load, 600));
+  list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { chosen = b.dataset.url; sync(); } });
+  load();
 }
 function hideDialog(trackId, ts, label) {
   modal('Delete scrobble', `<p style="margin:0">Remove this scrobble from the library?</p><p class="muted" style="margin:8px 0 0">${esc(label)}</p>
@@ -357,55 +390,57 @@ function deleteTracksDialog(tracks) {
 function entityBar(kind, e) {
   if (!isOn()) return '';
   const a = (act, label, extra = '') => `<button data-ad="${act}" data-kind="${kind}" data-id="${e.id}" data-name="${esc(e.name)}" data-artist-id="${e.artist_id ?? ''}" data-artist="${esc(e.artist ?? '')}" ${extra}>${label}</button>`;
-  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}${a('relink', 'Replace from MusicBrainz…')}${kind !== 'track' && !e.mb && e.discogs_on ? a('dglink', 'Link Discogs page…') : ''}${kind === 'track' ? a('deltrack', 'Delete track…', 'class="warnb"') : ''}
+  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}${a('relink', 'Replace from MusicBrainz…')}${kind !== 'track' && !e.mb && e.discogs_on ? a('dglink', 'Choose Discogs page…') : ''}${kind === 'track' ? a('deltrack', 'Delete track…', 'class="warnb"') : ''}
     ${kind === 'artist' ? `<a class="btn" href="#/cleanup?tab=noalbum&artist_id=${e.id}">Fix missing albums</a>` : ''}
-    <span class="srcs" data-kind="${kind}" data-id="${e.id}"></span></div>`;
+    <span class="srcs" data-kind="${kind}" data-id="${e.id}" data-name="${esc(e.name)}" data-artist="${esc(e.artist ?? '')}"></span></div>`;
 }
 
 /* ---------------------------------------------------------------- data sources of one artist / album / track */
 const SRC_MARK = { ok: '✓', custom: '✓', none: '✗', ambiguous: '?', missing: '…', off: '–' };
-const SRC_WORD = { ok: 'found', custom: 'set by you', none: 'nothing found', ambiguous: 'several candidates, none picked (link one by hand)', missing: 'not looked up yet', off: 'switched off' };
+const SRC_WORD = { ok: 'found', custom: 'set by you', none: 'nothing found', ambiguous: 'several candidates, click to choose', missing: 'not looked up yet', off: 'switched off' };
 let srcTimer = null;
-// one pill per source; the About chain (MusicBrainz › Discogs › Deezer) is joined by arrows, the source the page
-// shows is highlighted, fallbacks MusicBrainz makes unnecessary are dimmed, and a line under it says what is going on
+// one pill per source; the About chain (MusicBrainz › Discogs › Deezer) is joined by arrows, the sources the page
+// shows are highlighted, and a line under it says what is going on
 function srcPill(s) {
-  const run = s.queued === 0, wait = s.queued > 0, idle = s.chain && s.needed === false && !run && !wait;
+  const run = s.queued === 0, wait = s.queued > 0;
   const q = run ? 'looking up now' : wait ? `waiting in its queue (#${s.queued})` : '';
-  const word = idle ? 'not needed, MusicBrainz has it' : SRC_WORD[s.status] || s.status;
+  const word = SRC_WORD[s.status] || s.status;
   const tip = [s.label + ': ' + word, s.when && `checked ${s.when}`, s.detail, q, s.shown && 'shown on this page'].filter(Boolean).join(' · ');
-  const cls = run ? 'run' : wait ? 'q' : idle ? 'idle' : s.status === 'ok' || s.status === 'custom' ? 'ok' : 'no';
+  const cls = run ? 'run' : wait ? 'q' : s.status === 'ok' || s.status === 'custom' ? 'ok' : 'no';
   // drawn marks (not font glyphs, whose ink sits at a different height in every font)
-  const icon = run ? 'spin' : wait ? 'num' : idle ? 'dash' : { ok: 'ok', custom: 'ok', none: 'no', missing: 'dots', off: 'dash' }[s.status] || 'qm';
+  const icon = run ? 'spin' : wait ? 'num' : { ok: 'ok', custom: 'ok', none: 'no', missing: 'dots', off: 'dash' }[s.status] || 'qm';
   const mark = wait ? `#${s.queued}` : icon === 'qm' ? '?' : '';
-  return `<span class="src-p ${cls}${s.shown ? ' shown' : ''}" title="${esc(tip)}">${esc(s.label)}<b class="mk ${icon}" aria-label="${esc(word)}">${mark}</b></span>`;
+  const pick = s.key === 'discogs' && s.status !== 'off' && !run && !wait;
+  return `<${pick ? 'button type="button" data-dgpick' : 'span'} class="src-p ${cls}${s.shown ? ' shown' : ''}" title="${esc(tip)}">${esc(s.label)}<b class="mk ${icon}" aria-label="${esc(word)}">${mark}</b></${pick ? 'button' : 'span'}>`;
 }
 function srcStatus(d) {
   const ch = d.sources.filter(s => s.chain);
   if (!ch.length) return '';
   const act = ch.filter(s => s.queued != null);
-  const names = a => a.map(s => s.label).join(' and ');
+  const names = a => a.map(s => s.label).join(', ').replace(/, ([^,]*)$/, ' and $1');
   let t;
   if (act.length) {
     const now = act.filter(s => s.queued === 0), wait = act.filter(s => s.queued > 0);
     const mbNone = ch[0].status === 'none' && ch[0].queued == null;
     t = (mbNone ? 'MusicBrainz has nothing → ' : '') + [now.length && `asking ${names(now)} now`, wait.length && `${names(wait)} next in line`].filter(Boolean).join(', ') + '…';
   } else {
-    const sh = ch.find(s => s.shown);
-    t = sh ? `About shows ${sh.label}${sh.key === 'mb' ? '' : ' (MusicBrainz has nothing)'}` : 'No source has this one';
+    const [first, ...more] = ch.filter(s => s.shown);
+    t = first ? `About shows ${first.label}${more.length ? `, with gaps filled from ${names(more)}` : ''}${first.key === 'mb' ? '' : ' (MusicBrainz has nothing)'}` : 'No source has this one';
   }
   return `<div class="src-st${act.length ? ' on' : ''}">${esc(t)}</div>`;
 }
 function srcPills(d, kind, id) {
   const ch = d.sources.filter(s => s.chain), rest = d.sources.filter(s => !s.chain);
   const chain = ch.length ? `<span class="src-ch">${ch.map(srcPill).join('<i class="src-ar" aria-hidden="true"></i>')}</span>` : '';
-  return `${chain}${rest.map(srcPill).join('')}<button data-ad="refresh" data-kind="${kind}" data-id="${id}" ${d.busy ? 'disabled' : ''} title="Look this ${kind} up again: MusicBrainz first, Discogs and Deezer where MusicBrainz has nothing (rate limits stay)">${d.busy ? 'Refreshing…' : 'Refresh data'}</button>${srcStatus(d)}`;
+  return `${chain}${rest.map(srcPill).join('')}<button data-ad="refresh" data-kind="${kind}" data-id="${id}" ${d.busy ? 'disabled' : ''} title="Ask every source about this ${kind} again, MusicBrainz first (rate limits stay)">${d.busy ? 'Refreshing…' : 'Refresh data'}</button>${srcStatus(d)}`;
 }
-async function loadSources(el, wasBusy = false) {
+// was: the sources that were busy a moment ago. What Discogs and Deezer send on opening a page is put in by pollSources
+async function loadSources(el, was = []) {
   const { kind, id } = el.dataset;
   let d;
   try { d = await F.api('/api/admin/sources', { kind, id }); } catch { return; }
   if (!el.isConnected) return;
-  if (wasBusy && !d.busy) {  // the refresh is stored: show the new data
+  if (!d.busy && was.some(k => k !== 'discogs' && k !== 'deezer')) {  // the refresh is stored: show the new data
     F.bumpImg(kind, +id);
     F.forget();
     toast('Data refreshed', { ms: 3000 });
@@ -413,8 +448,9 @@ async function loadSources(el, wasBusy = false) {
   }
   el.innerHTML = srcPills(d, kind, id);
   clearTimeout(srcTimer);
-  if (d.busy) srcTimer = setTimeout(() => loadSources(el, true), 2000);
+  if (d.busy) srcTimer = setTimeout(() => loadSources(el, [...new Set([...was, ...d.sources.filter(s => s.queued != null).map(s => s.key)])]), 2000);
 }
+document.addEventListener('click', e => { const s = e.target.closest('[data-dgpick]')?.closest('.srcs'); if (s) discogsDialog(s.dataset.kind, +s.dataset.id, s.dataset.name, s.dataset.artist); });
 const rowTool = it => isOn() ? `<button class="x" data-ad="hide" data-t="${it.track_id}" data-ts="${it.ts}" data-label="${esc(it.track)} — ${esc(it.artist)}" title="Delete this scrobble" aria-label="Delete this scrobble">×</button>` : '';
 
 /* ---------------------------------------------------------------- Spotify (a section of the Settings page) */
@@ -474,7 +510,7 @@ const H = {
     b.disabled = true;
     try { await post('/api/admin/refresh', { kind: b.dataset.kind, id: +b.dataset.id }); }
     catch (e) { b.disabled = false; return toast(esc(e.message), { warn: true }); }
-    loadSources(b.closest('.srcs'), true);
+    loadSources(b.closest('.srcs'), ['refresh']);
   },
   async 'sp-on'() {
     try { location.href = (await post('/api/admin/spotify/connect', {})).url; } catch (e) { toast(esc(e.message), { warn: true }); }

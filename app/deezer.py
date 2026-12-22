@@ -1,12 +1,13 @@
-"""FoundFM: Deezer as the last fallback for artists and albums, and the matcher behind Deezer covers and pictures.
+"""FoundFM: Deezer as the last fallback for artists, albums and tracks, and the matcher behind Deezer covers and pictures.
 
-MusicBrainz comes first, Discogs second. Where MusicBrainz found nothing and Discogs has no answer, one background
-thread asks Deezer (most scrobbles first, plus Refresh data). What it finds fills the About block, the album
-tracklist and track lengths; it is never shown next to MusicBrainz or Discogs data.
+MusicBrainz comes first, Discogs second. One background thread asks Deezer about everything MusicBrainz was asked
+about (most scrobbles first), pages opened before their turn and Refresh data ahead of the rest.
+What it finds fills what the others leave empty in the About block, the album tracklist and track lengths.
 
-Matching: the artist's name must be equal after normalisation (the artist search, else the artists of a track
+Matching: an artist MusicBrainz links to Deezer is taken by that link. Else the artist's name must be equal after normalisation (the artist search, else the artists of a track
 search, since Deezer's artist search misses some); an album is looked for in that artist's own discography first,
-then in an album search, and its title must be equal by `mb.album_key` ("Vol. 1" on one side only is ignored).
+then in an album search, and its title must be equal by `mb.album_key` ("Vol. 1" on one side only is ignored). A
+track needs the artist's name and an equal `mb.title_key` ("Original Mix" is ignored, other versions are not).
 
 No key. One request start every 0.25 s at most (Deezer allows 50 per 5 s), playlist builds included (`turn`); its
 quota error waits 5 s.
@@ -34,7 +35,7 @@ BASE = "https://api.deezer.com"
 UA = "FoundFM/0.4 +https://github.com/exaar/foundfm"
 GAP = 0.25
 RESCAN = 600
-KINDS = ("artist", "album")
+KINDS = ("artist", "album", "track")
 STATE = {"running": False, "current": None, "last_error": None, "requests": 0, "checked": 0, "total": 0,
          "refreshing": None}
 _lock = threading.Lock()
@@ -151,6 +152,24 @@ def find_album(album, artist):
     return min(hits, key=lambda it: (rank.get(it.get("record_type"), 3), it.get("release_date") or "9999"))
 
 
+_ORIGINAL = re.compile(r"\s*(?:-\s*|[\(\[]\s*)original(?: mix| version)?\s*[\)\]]?\s*$", re.I)
+
+
+def find_track(title, artist, album=None, ids=()):
+    """-> Deezer track (search answer) titled `title` by `artist`, or None. Preferred: by one of the artist's known
+    Deezer pages (`ids`), then on `album`, then Deezer's own order."""
+    def key(s):
+        return mb.title_key(_ORIGINAL.sub("", s or "") or s)
+    plain, want = mb._FEAT.sub("", title or "") or title, key(title)
+    if not want:
+        return None
+    hits = [it for it in (_get("/search", {"q": f"{artist} {plain}", "limit": 25}) or {}).get("data", [])
+            if name_key((it.get("artist") or {}).get("name")) == name_key(artist) and key(it.get("title")) == want]
+    return min(hits, default=None, key=lambda it: (
+        bool(ids) and it["artist"].get("id") not in ids,
+        bool(album) and not same_album((it.get("album") or {}).get("title"), album)))
+
+
 # ---------------------------------------------------------------- what is kept
 def _album_data(a):
     tracks = [{"n": i + 1, "title": t.get("title"), "length": (t.get("duration") or 0) * 1000 or None}
@@ -168,10 +187,32 @@ def _artist_data(a, albums):
                          for x in albums[:10]]}
 
 
-def fetch(kind, name, artist):
-    """-> (deezer id, trimmed data) or (None, None)."""
+def _track_data(t):
+    return {"title": t.get("title"), "artist": (t.get("artist") or {}).get("name"), "link": t.get("link"),
+            "album": (t.get("album") or {}).get("title"), "released": t.get("release_date"), "isrc": t.get("isrc"),
+            "length": (t.get("duration") or 0) * 1000 or None, "bpm": round(t.get("bpm") or 0) or None}
+
+
+_ARTIST_URL = re.compile(r"deezer\.com/(?:[a-z]{2}/)?artist/(\d+)", re.I)
+
+
+def linked(lid):
+    """Deezer ids of the artist pages MusicBrainz links this artist to."""
+    _mbid, d = mb._blob("artist", lid)
+    urls = [(r.get("url") or {}).get("resource") or "" for r in (d or {}).get("relations") or []]
+    return [int(m[1]) for m in map(_ARTIST_URL.search, urls) if m]
+
+
+def fetch(kind, name, artist, ids=(), album=None):
+    """-> (deezer id, trimmed data) or (None, None). ids: the artist's Deezer pages when they are known; album: the one
+    a track was scrobbled with most."""
+    if kind == "track":
+        hit = find_track(name, artist, album, ids)
+        full = _get(f"/track/{int(hit['id'])}") if hit and hit.get("id") else None
+        return (hit["id"], _track_data(full)) if full else (None, None)
     if kind == "artist":
-        a = find_artist(name)
+        pages = [p for p in (_get(f"/artist/{i}") for i in ids[:5]) if p]   # some artists have a stray second page
+        a = max(pages, key=lambda p: p.get("nb_fan") or 0) if pages else find_artist(name)
         if not a or not a.get("id"):
             return None, None
         full = _get(f"/artist/{int(a['id'])}") or a
@@ -187,14 +228,22 @@ def fetch(kind, name, artist):
 
 # ---------------------------------------------------------------- store
 def _job_for(kind, lid):
+    """-> (name, artist, the artist's Deezer pages, the track's main album) or None."""
     c = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
     try:
         if kind == "artist":
-            r = c.execute("SELECT name, '' FROM artists WHERE id = ?", (lid,)).fetchone()
+            r = c.execute("SELECT name, '', id FROM artists WHERE id = ?", (lid,)).fetchone()
+        elif kind == "track":
+            r = c.execute("SELECT t.name, ar.name, ar.id FROM tracks t JOIN artists ar ON ar.id = t.artist_id "
+                          "WHERE t.id = ?", (lid,)).fetchone()
         else:
-            r = c.execute("SELECT al.name, ar.name FROM albums al JOIN artists ar ON ar.id = al.artist_id "
+            r = c.execute("SELECT al.name, ar.name, NULL FROM albums al JOIN artists ar ON ar.id = al.artist_id "
                           "WHERE al.id = ?", (lid,)).fetchone()
-        return tuple(r) if r else None
+        if not r:
+            return None
+        al = c.execute("SELECT al.name FROM scrobbles s JOIN albums al ON al.id = s.album_id WHERE s.track_id = ? "
+                       "GROUP BY al.id ORDER BY COUNT(*) DESC", (lid,)).fetchone() if kind == "track" else None
+        return r[0], r[1], linked(r[2]) if r[2] else (), al and al[0]
     finally:
         c.close()
 
@@ -203,6 +252,8 @@ def store(out, kind, lid, dzid, data):
     out.execute("INSERT OR REPLACE INTO dz_raw VALUES (?,?,?,?,?,?)",
                 (kind, lid, dzid, "ok" if data else "none",
                  json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None, int(time.time())))
+    if kind == "track" and (data or {}).get("length"):
+        out.execute("INSERT OR REPLACE INTO track_len VALUES (?,?,?,?)", (lid, data["length"], None, int(time.time())))
     if kind == "album":
         out.execute("DELETE FROM track_len WHERE album_id = ?", (lid,))
         main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
@@ -218,14 +269,14 @@ def store(out, kind, lid, dzid, data):
 
 
 def lookup(out, kind, lid):
-    """Ask Deezer about one artist / album. Finding nothing keeps an earlier answer (only the date moves)."""
+    """Ask Deezer about one artist / album / track. Finding nothing keeps an earlier answer (only the date moves)."""
     job = _job_for(kind, lid)
     if not job:
         return
-    name, artist = job
+    name, artist, ids, album = job
     STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
     activity.begin("deezer", kind, lid, name, artist)
-    dzid, data = fetch(kind, name, artist)
+    dzid, data = fetch(kind, name, artist, ids, album)
     if not data and out.execute("SELECT 1 FROM dz_raw WHERE kind = ? AND local_id = ? AND status = 'ok'",
                                 (kind, lid)).fetchone():
         out.execute("UPDATE dz_raw SET checked_at = ? WHERE kind = ? AND local_id = ?", (int(time.time()), kind, lid))
@@ -237,28 +288,23 @@ def lookup(out, kind, lid):
 
 # ---------------------------------------------------------------- worker
 def _jobs():
-    """Artists and albums MusicBrainz found nothing for, Discogs has no answer for and Deezer was not asked about."""
+    """Artists, albums and tracks MusicBrainz was asked about and Deezer was not yet, most scrobbles first."""
     c = dbmod.connect()
     try:
-        rows = c.execute(
-            "SELECT 'artist', a.id, COUNT(s.id) n FROM mb.mb_raw r JOIN artists a ON a.id = r.local_id "
-            "JOIN scrobbles s ON s.artist_id = a.id WHERE r.kind = 'artist' AND r.status = 'none' "
-            "AND NOT EXISTS (SELECT 1 FROM dg.dg_raw d WHERE d.kind = 'artist' AND d.local_id = a.id AND d.status = 'ok') "
-            "AND NOT EXISTS (SELECT 1 FROM dz.dz_raw z WHERE z.kind = 'artist' AND z.local_id = a.id) GROUP BY a.id "
-            "UNION ALL "
-            "SELECT 'album', al.id, COUNT(s.id) n FROM mb.mb_raw r JOIN albums al ON al.id = r.local_id "
-            "JOIN scrobbles s ON s.album_id = al.id WHERE r.kind = 'album' AND r.status = 'none' "
-            "AND NOT EXISTS (SELECT 1 FROM dg.dg_raw d WHERE d.kind = 'album' AND d.local_id = al.id AND d.status = 'ok') "
-            "AND NOT EXISTS (SELECT 1 FROM dz.dz_raw z WHERE z.kind = 'album' AND z.local_id = al.id) GROUP BY al.id "
-            "ORDER BY n DESC").fetchall()
+        rows = [r for kind in KINDS for r in c.execute(
+            f"SELECT '{kind}', s.{kind}_id, COUNT(*) n FROM scrobbles s JOIN mb.mb_raw r ON r.kind = '{kind}' "
+            f"AND r.local_id = s.{kind}_id WHERE NOT EXISTS (SELECT 1 FROM dz.dz_raw z WHERE z.kind = '{kind}' "
+            f"AND z.local_id = s.{kind}_id) GROUP BY 2")]
     finally:
         c.close()
-    return [(k, i) for k, i, _n in rows]
+    return [(k, i) for k, i, _n in sorted(rows, key=lambda r: -r[2])]
 
 
-def wanted(kind, lid):
-    """Refresh data asks Deezer only where it is the fallback: MusicBrainz found nothing."""
-    return not off() and kind in KINDS and mb.entry(kind, lid)["status"] == "none"
+def on_view(kind, lid):
+    """A page is open: ask now if Deezer never was. -> True while an answer is on its way."""
+    if queued(kind, lid) is None and entry(kind, lid)["status"] != "missing":
+        return False
+    return kind in KINDS and request(kind, lid) is not None
 
 
 def request(kind, lid):
@@ -362,6 +408,10 @@ def info(kind, lid):
         c.close()
     if not r or not r[1]:
         return None
+    if kind == "artist":   # found by name before MusicBrainz knew the page: a namesake is not shown
+        ids = linked(lid)
+        if ids and r[0] not in ids:
+            return None
     return {"source": "deezer", "id": r[0], "checked_at": r[2], **json.loads(r[1])}
 
 

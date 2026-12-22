@@ -66,7 +66,7 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 | Scrobbles | Full history by day, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
 | Artists, Albums | Photo / cover grid, most played first, for a period |
 | Tracks | List with covers and bars, most played first, for a period, in up to three columns; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
-| Artist, Album, Track | One layout: picture, rank, first / last scrobble and a history chart on top; below it recent scrobbles and the **About** block from MusicBrainz (genres, country, label, release date, links, credits), else Discogs, else Deezer. An artist adds a row of albums and the top tracks, with links to all of them. An album adds the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed. A track adds the albums it was scrobbled on and more tracks by the artist |
+| Artist, Album, Track | One layout: picture, rank, first / last scrobble and a history chart on top; below it recent scrobbles and the **About** block from MusicBrainz (genres, country, label, release date, links, credits), with what it lacks filled in from Discogs, Deezer and iTunes, and a row of site logos linking to the same page elsewhere. An artist adds a row of albums and the top tracks, with links to all of them. An album adds the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed. A track adds the albums it was scrobbled on and more tracks by the artist |
 | Stats | All-time totals with a chart per year or a calendar of any year; when you listen (weekday by hour) and top genres for a period; year-by-year table with the top artist and album, best day, longest streak |
 | Playlists | Playlists built from rules, with a preview, saved to Spotify; see [Playlists](#playlists) |
 | Settings | Chart style, play buttons, the Spotify connection and history import |
@@ -102,12 +102,11 @@ Press **Edit** in the sidebar. Edit buttons appear on artist, album and track pa
 scrobble row, and two extra pages appear below it: Clean-up and History.
 
 Next to the edit buttons, small labels show which data FoundFM already has for that artist, album or track. For
-artists and albums they form the *About* chain **MusicBrainz › Discogs › Deezer** plus the image: the source the
-page shows is outlined in green, Discogs and Deezer are dimmed while MusicBrainz has the entry, and a line below says
-which source *About* shows. Tracks show MusicBrainz, the cover, Deezer and iTunes. ✓ found, ✗ looked up and nothing
-found, … not looked up yet, – not needed or off; hover for the date and what was found. **Refresh data** looks the
-page up again: when MusicBrainz has nothing, MusicBrainz, Discogs and Deezer are asked at once; when it has the entry,
-only MusicBrainz, and Discogs and Deezer follow only if its new answer is empty. Each request is the next job of its
+artists and albums they form the *About* chain **MusicBrainz › Discogs › Deezer** plus the image, for tracks
+**MusicBrainz › Deezer › iTunes** plus the cover: the sources the page shows are outlined in green, and a line below
+names them. ✓ found, ✗ looked up and nothing found, … not looked up yet, – off; hover for the date and what was found.
+**Refresh data** asks every source again: MusicBrainz first, the others after its answer (it may link their pages), or
+all at once when MusicBrainz has nothing. Each request is the next job of its
 source's queue (so the MusicBrainz limit of one request a second holds; expect anything from a few seconds to a
 minute when MusicBrainz is busy). While it runs, a spinner marks the source being asked, `#n` its place in the queue,
 and the line below says what is happening; the page reloads when all are done. A refreshed
@@ -115,7 +114,7 @@ image replaces the cached one only when one is found; an image you set yourself 
 
 The extra pages:
 
-- **Clean-up**: four queues, each with what is left in it. Fixes are collected first: mark as many rows as you like, on
+- **Clean-up**: five queues, each with what is left in it. Fixes are collected first: mark as many rows as you like, on
   any tab and page, then press **Apply** in the bar at the bottom. All of them are made in one rebuild and one undo
   takes them back; **Review** lists them. Marks survive a reload or a restart.
   - *Without album*: tracks that have scrobbles with no album. Suggestions come from the same track's other scrobbles,
@@ -127,6 +126,10 @@ The extra pages:
   - *On compilations*: tracks filed under an album MusicBrainz marks as a compilation ("Greatest Hits", "The Best
     of …"), with the original album suggested from the track's other scrobbles or from MusicBrainz. Only the
     scrobbles under the compilation move.
+  - *Singles*: tracks filed under a single that also came out on a full album by the same artist, one card per album.
+    An album is offered when at least two of your tracks belong to it, or one when you already have the album. Click
+    the card to move them (only the scrobbles filed under the single); **Leave out** keeps a track where it is,
+    **Not this album** hides the offer. It uses the MusicBrainz answers already stored, so the list grows with the lookups.
   - *Duplicates*: artists, albums and tracks that differ only by spaces, case, punctuation or "feat.", plus
     very similar names, and albums / tracks that differ only by a remaster or edition tag ("- Remastered 2011",
     "(Deluxe Edition)"), and names MusicBrainz resolved to the same entry (an old band name or alias, a
@@ -140,7 +143,8 @@ The extra pages:
 **Replace from MusicBrainz…** fixes an entry that is simply the wrong artist or title: paste the link of the right
 MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keeping every scrobble.
 
-- *Track*: paste a **recording** page. The track takes MusicBrainz's title and its first credited artist, and you pick
+- *Track*: paste a **recording** page. The track takes MusicBrainz's title and its first credited artist (the one in
+  your library when you have that artist, also under another spelling or script), and you pick
   the album from the recording's releases (ordinary albums, EPs and singles first, or no album). Every scrobble of
   the track moves to that artist and album, replacing the old album. If the artist or track is already in your
   library the scrobbles join it, otherwise it is created with its MusicBrainz id.
@@ -326,8 +330,9 @@ only" or "iTunes only" and waits for your click (or **Accept all on this page**)
 
 MusicBrainz sometimes has neither the artist nor the album. With a Discogs token, FoundFM asks Discogs about exactly
 those: artists and albums whose MusicBrainz lookup found nothing (most scrobbled first), plus any you press
-**Refresh data** on. MusicBrainz stays the main source; Discogs never replaces anything MusicBrainz found, and once
-MusicBrainz finds an entry, its data is shown instead.
+**Refresh data** on. MusicBrainz stays the main source; Discogs never replaces anything MusicBrainz found, it adds what is missing there
+(profile, real name, members, styles). For entries MusicBrainz does have, Discogs is asked when you open the page, by
+the Discogs link MusicBrainz lists when there is one; the page fills in a few seconds later.
 
 What you get, in the *About* block with a "From Discogs" note: for an artist the profile text, real name, other
 names, members or groups and links; for an album the year, label and catalogue number, format, genres and styles,
@@ -337,8 +342,10 @@ length (while the Discogs lookup is on; remove the token and they no longer coun
 Matching is careful. The artist name must be the same (case, spaces and punctuation aside), and for an album the
 title too. A Discogs *master* (all versions of an album) is preferred over one release. Several candidates count as
 no match, so nothing is guessed. *No MusicBrainz match* in Clean-up shows per entry whether Discogs found it
-(✓), found nothing (✗) or found several (?). For the last two, open the entry in edit mode and use **Link Discogs
-page…** with the right Discogs link (artist, master or release page); an empty link goes back to automatic matching.
+(✓), found nothing (✗) or found several (?). For the last two, click the Discogs label in
+edit mode: it lists the pages with that name, for artists with their number of releases, a
+line of the profile (or the first titles) and how many of the releases are in your library. You can also type another spelling or paste a
+Discogs link (artist, master or release page). **Match automatically** undoes the choice.
 
 Set it up:
 
@@ -362,7 +369,7 @@ api.discogs.com, and never appears in logs or API answers. Without a token nothi
   not use them; covers and pictures still come from the Cover Art Archive and Deezer.
 - The terms allow showing Discogs data at most six hours behind Discogs and keeping it only as long as needed. So
   an answer older than six hours is not shown: its page says "Updating from Discogs…", asks again ahead of the
-  background lookups and reloads once the new answer is in. Answers for entries MusicBrainz has found since are dropped (a link you pasted stays).
+  background lookups and reloads once the new answer is in. For entries MusicBrainz has, an answer that old is dropped (a link you pasted stays).
 - As the terms require, Discogs data is shown with "Data provided by Discogs" linking to the Discogs page.
   This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a
   trademark of Zink Media, LLC.
@@ -370,16 +377,22 @@ api.discogs.com, and never appears in logs or API answers. Without a token nothi
 
 ## Deezer fallback
 
-Where MusicBrainz found nothing and Discogs has no answer (or no token is set), FoundFM asks Deezer, which knows
-many small and recent artists the other two lack. No key; one worker, most scrobbled first, a request start every
-0.25 s at most (Deezer allows 50 per 5 s), answers kept in `data/deezer.db`.
+Deezer knows many small and recent artists the other two lack. FoundFM asks it about every artist, album and track
+MusicBrainz was asked about, most scrobbled first; a page you open before its turn is asked about at once. No key; one
+worker, a request start every 0.25 s at most (Deezer allows 50 per 5 s), answers kept in `data/deezer.db`.
 
-The *About* block then says "From Deezer": for an artist the number of releases and fans on Deezer and the latest
-releases, for an album the release type and date, label, genres, track count, length and UPC. An album page shows
+Every field comes from MusicBrainz, else Discogs, else Deezer, else iTunes (tracks only, from the album lookups below),
+genres and other names from all of them together; a line below says what was added from where. An entry without genres
+shows those of its album, artist or, for an artist, its albums. Links are collected from every source, one per site. Deezer
+gives for an artist the number of releases and fans on Deezer and the latest
+releases, for an album the release type and date, label, genres, track count, length and UPC, for a
+track the length, date, ISRC, album and BPM. An album page shows
 Deezer's tracklist with lengths, and those lengths count towards *Time listened* where MusicBrainz and Discogs have
-none. The artist name must match exactly (Deezer's artist search, else the artists of a track search); an album is
+none. An artist MusicBrainz links to a Deezer page is taken from that page (the one with most fans if there are several). Otherwise the
+artist name must match exactly (Deezer's artist search, else the artists of a track search); an album is
 looked for in that artist's Deezer discography, then in an album search, and its title must match apart from edition
-tags (a "Vol. 1" that only one side has is ignored). **Refresh data** asks again. `FOUNDFM_NO_DEEZER=1` switches the
+tags (a "Vol. 1" that only one side has is ignored); a track needs the same artist and title, and remixes and live
+versions count as other tracks. **Refresh data** asks again. `FOUNDFM_NO_DEEZER=1` switches the
 fallback off (test instances).
 
 ## Artwork
@@ -486,6 +499,7 @@ app/edits.py        edit log, undo, rebuild
 app/admin.py        edit requests, clean-up queues, custom images
 app/activity.py     what the lookups ask about now and found last
 app/mb.py           MusicBrainz harvester (1 request per second), recording re-check
+app/links.py        one link per site from every source, for the logos in About
 app/ext.py          Deezer / iTunes album lookups for tracks without an album
 app/discogs.py      Discogs fallback for artists / albums MusicBrainz has no match for (needs a token)
 app/deezer.py       Deezer fallback for artists / albums neither has, and the Deezer matcher behind artwork
@@ -507,7 +521,7 @@ marks) is kept in your browser. The only outgoing requests are to musicbrainz.or
 (names, the MusicBrainz ids of links you paste, and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
 album names for artwork and for entries MusicBrainz has no match for, and artist and track names of tracks without an album or after **Refresh data** on a track), and
 itunes.apple.com (artist and track names, in the same cases). With a Discogs token, also api.discogs.com (the names
-of artists and albums MusicBrainz has no match for, the Discogs ids of links you paste, and the token). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
+of artists and albums MusicBrainz has no match for and of those whose page you open, the Discogs ids of links you paste, and the token). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Building a playlist also
 asks api.deezer.com and api.listenbrainz.org / labs.api.listenbrainz.org (names and MusicBrainz ids of your top
 artists and of the artists found through them; its preview loads the found tracks' covers from Deezer), and api.spotify.com (track searches, your saved tracks and
@@ -518,4 +532,5 @@ click it. The server refuses requests with a foreign
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Site logos are from [Simple Icons](https://simpleicons.org) (CC0); they are
+trademarks of their owners.

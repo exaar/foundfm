@@ -680,3 +680,19 @@ if __name__ == "__main__":
     else:
         print(__doc__.split("\n\n")[-1])
         sys.exit(2)
+
+
+def page(c, kind, lid):
+    """The Spotify page of a library artist / album / track, from the plays Spotify reported, or None."""
+    db = dbmod.SPOTIFY_DB
+    ts = [r[0] for r in c.execute(f"SELECT s.ts FROM scrobbles s JOIN sources x ON x.scrobble_id = s.id "
+                                  f"WHERE s.{kind}_id = ? ORDER BY s.ts DESC LIMIT 50", (lid,))]
+    if not ts or not db.exists():
+        return None
+    p = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        r = p.execute(f"SELECT {kind}_uri FROM plays WHERE ts IN ({','.join('?' * len(ts))}) AND {kind}_uri LIKE 'spotify:%' "
+                      f"GROUP BY 1 ORDER BY COUNT(*) DESC", ts).fetchone()
+    finally:
+        p.close()
+    return "https://open.spotify.com/" + "/".join(r[0].split(":")[1:3]) if r else None

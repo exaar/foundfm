@@ -22,7 +22,7 @@ const clean = o => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => 
 
 // Answers computed from the whole library are kept for a minute: going back to a page, or re-rendering it when edit mode
 // changes, asks nothing. Emptied by every edit and by a new scrobble (`forget`). Pages must not change these objects.
-const KEEP = /^\/api\/(summary|years|period|top|timeline|scrobbles|genres|heatmap|dist|admin\/(no-album|compilations|duplicates|mb-missing|cleanup-counts|history))$/;
+const KEEP = /^\/api\/(summary|years|period|top|timeline|scrobbles|genres|heatmap|dist|admin\/(no-album|compilations|singles|duplicates|mb-missing|cleanup-counts|history))$/;
 const KEEP_MS = 60000;
 let answers = new Map();
 const forget = () => { answers = new Map(); };
@@ -234,66 +234,78 @@ function dur(L) {   // L = {est_seconds, coverage}
 const MBF = (k, v) => v ? `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>` : '';
 const chips = (arr, cls = '') => arr && arr.length ? `<div class="chips ${cls}">${arr.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : '';
 function mmss(ms) { if (!ms) return ''; const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
-// Discogs: the fallback for artists / albums MusicBrainz has no match for (shown only then, labelled as such)
-const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'Link'; } };
-function discogsAbout(kind, d) {
-  let kv;
+// every field comes from MusicBrainz, else Discogs, else Deezer, else iTunes; the note below says what the others added
+function mergedAbout(kind, e) {
+  const { mb: m, discogs: dg, deezer: dz, itunes: it } = e, KEYS = ['mb', 'dg', 'dz', 'it'], from = { mb: [], dg: [], dz: [], it: [] };
+  const credit = (i, label) => { const k = from[KEYS[i]], n = /^[A-Z]+$/.test(label) ? label : label.toLowerCase().replace(' on deezer', ''); if (!k.includes(n)) k.push(n); };
+  const take = (label, ...vals) => {   // vals in the order of KEYS
+    const i = vals.findIndex(v => v != null && v !== '' && !(Array.isArray(v) && !v.length));
+    if (i < 0) return null;
+    credit(i, label);
+    return vals[i];
+  };
+  const row = (label, ...vals) => { const v = take(label, ...vals); return MBF(label, Array.isArray(v) ? v.join(', ') : v); };
+  const lines = (label, list) => (list?.length ? `<div class="kv"><span>${label}</span><b class="kv-l">${list.map(([t, ...x]) => `<span title="${esc(t)}"><i>${esc(t)}</i>${x.filter(Boolean).map(v => ` · ${esc(v)}`).join('')}</span>`).join('')}</b></div>` : '');
+  // lists every source adds to, without repeats
+  const union = (label, max, ...lists) => {
+    const seen = new Set(), out = [];
+    lists.forEach((l, i) => (l || []).forEach(x => { const k = tkey(x); if (x && !seen.has(k) && out.length < max) { seen.add(k); out.push(x); credit(i, label); } }));
+    return out;
+  };
+  const label = l => l.name + (l.catno && l.catno !== 'none' ? ` (${l.catno})` : '');
+  const land = c => ({ XE: 'Europe', XW: 'Worldwide' }[c] || (/^[A-Z]{2}$/.test(c || '') ? new Intl.DisplayNames('en', { type: 'region' }).of(c) : c));
+  const cap = t => t && (t === 'ep' ? 'EP' : t[0].toUpperCase() + t.slice(1));
+  const genres = union('Genres', 8, m?.genres, [...(dg?.styles || []), ...(dg?.genres || [])], dz?.genres, [it?.genre]).map(g => g.toLowerCase());
+  const tags = (m?.tags || []).filter(t => !genres.some(g => tkey(g) === tkey(t))).slice(0, 8), near = genres.length || tags.length ? null : e.near;
+  const rating = m?.rating ? `${m.rating} / 5` : '';
+  let kv, text = '';
   if (kind === 'artist') {
-    kv = MBF('Real name', d.realname) + MBF('Also known as', (d.aliases || []).join(', ')) + MBF('Members', (d.members || []).join(', '))
-      + MBF('Member of', (d.groups || []).join(', '));
+    text = take('Profile', null, dg?.profile);
+    kv = row('Type', [m?.type, m?.gender].filter(Boolean).join(' · ')) + row('Country', m?.area || land(m?.country)) + row('Origin', m?.begin_area)
+      + row(m?.type === 'Person' ? 'Born' : 'Formed', m?.begin) + (m?.ended ? row('Ended', m.end) : '') + row('Real name', null, dg?.realname)
+      + MBF('Also known as', union('Other names', 8, m?.aliases, dg?.aliases).join(', ')) + row('Members', null, dg?.members) + row('Member of', null, dg?.groups)
+      + row('Note', m?.disambiguation) + row('Rating', rating)
+      + row('Releases on Deezer', null, null, dz?.nb_album || null) + row('Fans on Deezer', null, null, dz?.nb_fan ? fmt(dz.nb_fan) : '')
+      + lines('Latest releases', take('Latest releases', null, null, dz?.releases)?.slice(0, 6).map(r => [r.title, cap(r.type), (r.date || '').slice(0, 4)]));
+  } else if (kind === 'track') {
+    // editions under one title are one line, with the earliest date (the API sends only the first few releases, so no count)
+    const eds = new Map();
+    (m?.releases || []).forEach(r => { const x = eds.get(r.title) || { date: '' }; if (r.date && (!x.date || r.date < x.date)) x.date = r.date; eds.set(r.title, x); });
+    kv = row('Length', mmss(m?.length_ms), null, mmss(dz?.length), mmss(it?.length)) + (m?.first_release ? row('First released', m.first_release) : row('Released', null, null, dz?.released, it?.released))
+      + row('Appears on', m?.release_count ? `${m.release_count} release${m.release_count === 1 ? '' : 's'}` : '')
+      + row('ISRC', m?.isrcs, null, dz?.isrc) + row('BPM', null, null, dz?.bpm) + row('Work', m?.works) + row('Note', m?.disambiguation) + row('Rating', rating)
+      + row('Credits', (m?.credits || []).map(c => `${c.name} (${c.role})`))
+      + (eds.size ? lines('Releases', [...eds].map(([t, x]) => [t, x.date])) : row('Album', null, null, dz?.album, it?.album));
   } else {
-    kv = MBF('Released', d.released || d.year) + MBF('Country', d.country) + MBF('Label', (d.labels || []).map(l => l.name + (l.catno && l.catno !== 'none' ? ` (${l.catno})` : '')).join(', '))
-      + MBF('Format', (d.formats || []).join('; ')) + MBF('Tracks', d.tracklist?.length) + MBF('Barcode', d.barcode);
+    kv = row('Release type', [m?.type, ...(m?.secondary || [])].filter(Boolean).join(' · '), null, cap(dz?.type))
+      + (m?.first_release && !m.date ? '' : row('Released', m?.date, dg?.released || dg?.year, dz?.released)) + row('First released', m?.first_release)
+      + row('Country', land(m?.country), dg?.country) + row('Label', (m?.labels || []).map(label), (dg?.labels || []).map(label), dz?.label)
+      + row('Format', m?.formats, dg?.formats?.join('; ')) + row('Tracks', m?.track_count || null, dg?.tracklist?.length || null, dz?.nb_tracks || dz?.tracklist?.length)
+      + row('Length', null, null, dz?.duration ? `${Math.round(dz.duration / 60)} min` : '') + row('Barcode', m?.barcode, dg?.barcode, dz?.upc) + row('Status', m?.status)
+      + row('Rating', rating);
   }
-  const links = (d.links || []).map(u => `<a class="host" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(host(u))}</a>`).join('');
-  const what = { artist: 'artist', master: 'master release', release: 'release' }[d.type];
-  return sec('About', `<div class="about">${chips(d.genres, 'g')}${chips(d.styles, 't')}${d.profile ? `<p class="dg-prof">${esc(d.profile)}</p>` : ''}
-    <div class="kvs">${kv}</div>
-    <div class="links"><a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Discogs</a>${links}</div>
-    <p class="muted dg-src">From Discogs: MusicBrainz has no match for this ${kind}. ${d.pinned ? 'Linked by you' : `Matched by name to a Discogs ${what}`}. Data provided by <a href="${esc(d.url)}" target="_blank" rel="noopener">Discogs</a>.</p></div>`);
+  const notes = [], names = { dg: 'Discogs', dz: 'Deezer', it: 'iTunes' }, first = { dg, dz, it };
+  const main = m ? null : Object.keys(names).find(k => first[k]);
+  if (main) notes.push(`From ${names[main]}: MusicBrainz has no match for this ${kind}. ${main === 'dg' && dg.pinned ? 'Linked by you' : 'Matched by name'}.`);
+  Object.keys(names).forEach(k => { if (k !== main && from[k].length) notes.push(`Added from ${names[k]}: ${from[k].join(', ')}.`); });
+  if (near) notes.push(`Genres of ${near.of}.`);
+  if (dg) notes.push(`Data provided by <a href="${esc(dg.url)}" target="_blank" rel="noopener">Discogs</a>.`);   // its API terms ask for this line
+  return sec('About', `<div class="about">${chips(near ? near.genres.map(g => g.toLowerCase()) : genres, 'g')}${chips(tags, 't')}${text ? `<p class="dg-prof">${esc(text)}</p>` : ''}
+    <div class="kvs">${kv}</div>${siteLinks(e.links)}${notes.length ? `<p class="muted dg-src">${notes.join(' ')}</p>` : ''}</div>`);
 }
-// Deezer: the last fallback, where neither MusicBrainz nor Discogs has the artist / album
-function deezerAbout(kind, d) {
-  let kv, extra = '';
-  if (kind === 'artist') {
-    kv = MBF('Releases on Deezer', d.nb_album) + MBF('Fans on Deezer', d.nb_fan ? fmt(d.nb_fan) : '');
-    if (d.releases?.length) extra = `<div class="kv"><span>Latest releases</span><b>${d.releases.map(r => esc([r.title, r.type, (r.date || '').slice(0, 4)].filter(Boolean).join(' · '))).join('<br>')}</b></div>`;
-  } else {
-    kv = MBF('Release type', d.type) + MBF('Released', d.released) + MBF('Label', d.label) + MBF('Tracks', d.nb_tracks || d.tracklist?.length)
-      + MBF('Length', d.duration ? `${Math.round(d.duration / 60)} min` : '') + MBF('UPC', d.upc);
-  }
-  return sec('About', `<div class="about">${chips(d.genres, 'g')}<div class="kvs">${kv}${extra}</div>
-    <div class="links"><a href="${esc(d.link)}" target="_blank" rel="noopener noreferrer">Deezer</a></div>
-    <p class="muted dg-src">From Deezer: neither MusicBrainz nor Discogs has this ${kind}. Matched by name.</p></div>`);
+// one logo per site; sites without a logo open as names behind the last button
+function siteLinks(all) {
+  const a = (l, cls, body) => `<a ${cls}href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"${l.site ? ` data-tip="${esc(esc(l.name))}" aria-label="${esc(l.name)}"` : ''}>${body}</a>`;
+  const logo = l => { const [c, d] = FFM_ICONS[l.site]; return a(l, 'class="site" ', `<svg viewBox="0 0 24 24" fill="${c}" aria-hidden="true"><path d="${d}"/></svg>`); };
+  const known = (all || []).filter(l => FFM_ICONS[l.site]), rest = (all || []).filter(l => !FFM_ICONS[l.site]);
+  if (!known.length && !rest.length) return '';
+  const more = rest.length ? `<details class="site-more"><summary data-tip="More links">+${rest.length}</summary><div>${rest.map(l => a(l, '', esc(l.name))).join('')}</div></details>` : '';
+  return `<div class="lns">${known.map(logo).join('')}${more}</div>`;
 }
-function aboutBlock(kind, m, dg, dgOn, dgUpd, dz) {
-  if (!m && dg) return discogsAbout(kind, dg);
-  if (!m && dz && !dgUpd) return deezerAbout(kind, dz);
-  if (!m && dgUpd) return sec('About', '<div class="muted">Updating from Discogs… (its data is shown at most six hours old; this page refreshes when the new answer is in)</div>');
-  if (!m) return sec('About', `<div class="muted">No MusicBrainz match yet. The lookup runs in the background, most-played first.${kind !== 'track' ? ` Where MusicBrainz finds nothing, FoundFM also asks ${dgOn ? 'Discogs, then Deezer' : 'Deezer'}; their data shows here when they find a clear match.` : ''}</div>`);
-  let kv = '';
-  if (kind === 'artist') {
-    kv = MBF('Type', [m.type, m.gender].filter(Boolean).join(' · ')) + MBF('Country', m.area || m.country) + MBF('Origin', m.begin_area)
-      + MBF(m.type === 'Person' ? 'Born' : 'Formed', m.begin) + MBF(m.ended ? 'Ended' : '', m.end) + MBF('Also known as', (m.aliases || []).join(', ')) + MBF('Note', m.disambiguation);
-  } else if (kind === 'album') {
-    kv = MBF('Release type', [m.type, ...(m.secondary || [])].filter(Boolean).join(' · ')) + MBF('Released', m.date) + MBF('First released', m.first_release)
-      + MBF('Country', m.country) + MBF('Label', (m.labels || []).map(l => l.name + (l.catno ? ` (${l.catno})` : '')).join(', ')) + MBF('Format', (m.formats || []).join(', '))
-      + MBF('Tracks', m.track_count) + MBF('Barcode', m.barcode) + MBF('Status', m.status);
-  } else {
-    kv = MBF('Length', mmss(m.length_ms)) + MBF('First released', m.first_release) + MBF('Appears on', m.release_count ? `${m.release_count} release${m.release_count === 1 ? '' : 's'}` : '')
-      + MBF('ISRC', (m.isrcs || []).join(', ')) + MBF('Work', (m.works || []).join(', ')) + MBF('Note', m.disambiguation)
-      + MBF('Credits', (m.credits || []).map(c => `${c.name} (${c.role})`).join(', '));
-  }
-  // several links of one type are told apart by their site
-  const links = (m.links || []).map((l, i, all) => { const many = all.filter(x => x.type === l.type).length > 1; return `<a ${many ? 'class="host" ' : ''}href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.type)}">${esc(many ? host(l.url) : l.type)}</a>`; }).join('');
-  // editions under one title are one line, with the earliest date (the API sends only the first few releases, so no count)
-  const eds = new Map();
-  (kind === 'track' && m.releases || []).forEach(r => { const x = eds.get(r.title) || { date: '' }; if (r.date && (!x.date || r.date < x.date)) x.date = r.date; eds.set(r.title, x); });
-  const rel = eds.size ? `<div class="kv"><span>Releases</span><b>${[...eds].map(([t, x]) => esc([t, x.date].filter(Boolean).join(' · '))).join('<br>')}</b></div>` : '';
-  const tl = '';  // the album tracklist lives in the Tracks section (albumTracks)
-  return sec('About', `<div class="about">${chips(m.genres, 'g')}${chips((m.tags || []).filter(t => !(m.genres || []).includes(t)), 't')}
-    <div class="kvs">${kv}${rel}</div>${tl}
-    <div class="links"><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">MusicBrainz</a>${links}</div></div>`);
+function aboutBlock(kind, e) {
+  if (e.mb || e.discogs || e.deezer || e.itunes) return mergedAbout(kind, e);
+  if (e.discogs_updating) return sec('About', '<div class="muted">Updating from Discogs… (its data is shown at most six hours old; this page refreshes when the new answer is in)</div>');
+  return sec('About', `<div class="muted">No MusicBrainz match yet. The lookup runs in the background, most-played first. FoundFM also asks ${e.discogs_on && kind !== 'track' ? 'Discogs and Deezer' : 'Deezer'}; what they find shows here when the match is clear.</div>${siteLinks(e.links)}`);
 }
 
 /* ---------------------------------------------------------------- pages */
@@ -607,14 +619,27 @@ function weekGrid({ grid, hours, weekdays }) {
   return `<div class="wkg">${top}${rows}</div>`;
 }
 
-// Discogs data more than six hours old is not shown (API terms): it is asked again and the page reloads once it is in
-async function pollDiscogs(kind, id, token) {
-  for (let i = 0; i < 40; i++) {
-    await sleep(3000);
+// opening a page asks Discogs and Deezer when their answer is missing (or, for Discogs, older than its terms allow): what
+// comes in is put into the open page, nothing else is drawn again
+async function pollSources(kind, id, token, shown) {
+  const lists = e => JSON.stringify([e.mb, e.discogs, e.deezer].map(s => s?.tracklist));
+  for (let i = 0; i < 30; i++) {
+    await sleep(2000);
     if (token !== tokenNow) return;
-    const r = await api(`/api/${kind}/${id}`).catch(() => null);
+    const e = await api(`/api/${kind}/${id}`).catch(() => null);
     if (token !== tokenNow) return;
-    if (r && !r.discogs_updating) { route(); return; }
+    if (!e) continue;
+    const html = aboutBlock(kind, e), el = $('.al-cols')?.lastElementChild;
+    if (el && html !== aboutBlock(kind, shown)) {
+      const open = $('.site-more', el)?.open;
+      el.outerHTML = html;
+      if (open) $('.al-cols .site-more')?.setAttribute('open', '');
+    }
+    const time = $('#listened');
+    if (time) time.textContent = dur(e.listened)[0];
+    if (kind === 'album' && lists(e) !== lists(shown)) { ALB = e; $('#albtracks').innerHTML = albumTracks(); }
+    shown = e;
+    if (!e.discogs_updating && !e.deezer_updating) return;
   }
 }
 async function pEntity(kind, id, token) {
@@ -627,9 +652,9 @@ async function pEntity(kind, id, token) {
   const facts = `<div class="facts"><div><b class="num">${fmt(e.total)}</b><span>Scrobbles</span></div>
     <div><b class="num">#${fmt(e.rank)}</b><span>Rank among ${kind}s</span></div>
     ${kind === 'artist' ? `<div><b class="num">${fmt(e.unique_tracks)}</b><span>Different tracks</span></div>` : ''}
-    <div title="${esc(dur(e.listened)[1])}"><b class="num">${esc(dur(e.listened)[0])}</b><span>Time listened</span></div>
+    <div title="${esc(dur(e.listened)[1])}"><b class="num" id="listened">${esc(dur(e.listened)[0])}</b><span>Time listened</span></div>
     <div><b>${fdate(e.first_ts)}</b><span>First scrobble</span></div><div><b>${fdate(e.last_ts)}</b><span>Latest scrobble</span></div></div>`;
-  if (e.discogs_updating) pollDiscogs(kind, id, token);
+  if (e.discogs_updating || e.deezer_updating) pollSources(kind, id, token, e);
   const edit = window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : '';
   HIST = tl.items;
   const top = entityTop(kind, e, by, facts, edit);
@@ -638,7 +663,7 @@ async function pEntity(kind, id, token) {
   return artistPage(e, rec.items, top);
 }
 
-/* album page: the release's tracklist (MusicBrainz, else Discogs, else Deezer) merged with the scrobbles; played tracks lit, never played dimmed */
+/* album page: the release's tracklist (from the first of MusicBrainz, Discogs, Deezer that has one) merged with the scrobbles; played tracks lit, never played dimmed */
 let ALB = null, albSort = saved.get('albumsort', 'album'), HIST = [];
 // the block on top of an artist's, album's or track's page: cover, facts, listening history (drawn by drawHistory)
 function entityTop(kind, e, by, facts, edit) {
@@ -660,7 +685,7 @@ function artistPage(e, recent, top) {
   const rec = recent.map(it => recentRow(it, 'ra', `<b class="t">${link('track', it.track_id, it.track)}</b><span class="m">${it.album_id ? link('album', it.album_id, it.album) : ''}</span>`, fdt(it.ts))).join('');
   return `${top}${albums}<div class="al-cols">${sec('Top tracks', `<div class="ov-list">${tracks}</div>`, [`#/tracks?artist_id=${e.id}`, `All ${fmt(e.unique_tracks)}`])}
       ${sec('Recent scrobbles', `<div class="ov-list">${rec}</div>`, [`#/scrobbles?artist_id=${e.id}`, `All ${fmt(e.total)}`])}
-      ${aboutBlock('artist', e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}</div>`;
+      ${aboutBlock('artist', e)}</div>`;
 }
 /* track page: the albums it was scrobbled from (and the scrobbles without one), the artist's top tracks with this one
    marked, its scrobbles, About */
@@ -679,7 +704,7 @@ async function trackPage(e, recent, top, token) {
   return `${top}<div class="al-cols"><div class="al-main">${sec('Albums', `<div class="ov-list">${albums}</div>`)}
       ${sec(`More by ${link('artist', e.artist_id, e.artist)}`, `<div class="ov-list">${more}</div>`, [`#/tracks?artist_id=${e.artist_id}`, 'All tracks'])}</div>
       ${sec('Recent scrobbles', `<div class="ov-list">${rec}</div>`, [`#/scrobbles?track_id=${e.id}`, `All ${fmt(e.total)}`])}
-      ${aboutBlock('track', e.mb)}</div>`;
+      ${aboutBlock('track', e)}</div>`;
 }
 function albumPage(e, recent, top) {
   ALB = e;
@@ -687,7 +712,7 @@ function albumPage(e, recent, top) {
   const rec = recent.map(it => recentRow(it, 'rc', `<b class="t">${link('track', it.track_id, it.track)}</b>`, fdt(it.ts))).join('');
   return `${top}    <div class="al-cols"><div id="albtracks">${albumTracks()}</div>
       ${sec('Recent scrobbles', `<div class="ov-list">${rec}</div>`, [`#/scrobbles?album_id=${e.id}`, `All ${fmt(e.total)}`])}
-      ${aboutBlock('album', e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}</div>`;
+      ${aboutBlock('album', e)}</div>`;
 }
 function drawHistory() {
   const el = $('#alhist');
@@ -698,14 +723,17 @@ const tkey = s => (s || '').replace(/\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|п\.\
   .normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
 // list: the release's tracks with their plays (without a tracklist: the scrobbled ones), extra: scrobbled, not on the release
 function albumParts(e) {
-  const tl = e.mb?.tracklist || e.discogs?.tracklist || e.deezer?.tracklist || [];
+  const lists = [e.mb, e.discogs, e.deezer].map(s => s?.tracklist || []), src = lists.findIndex(l => l.length), tl = lists[src] || [];
+  const lens = lists.map(l => new Map(l.filter(t => t.length).map(t => [tkey(t.title), t.length])));   // a length the list lacks comes from the next source
+  let byDg = src === 1;
+  const len = t => { if (t.length) return t.length; const k = tkey(t.title), i = lens.findIndex(m => m.has(k)); if (i === 1) byDg = true; return lens[i]?.get(k); };
   const plays = new Map();
   e.tracks.forEach(t => { const k = tkey(t.name), p = plays.get(k); if (p) p.c += t.c; else plays.set(k, { id: t.id, name: t.name, c: t.c }); });
   const used = new Set();
-  let list = tl.map(t => { const p = plays.get(tkey(t.title)); if (p) used.add(tkey(t.title)); return { n: t.n, name: t.title, len: t.length, c: p ? p.c : 0, id: p?.id }; });
+  let list = tl.map(t => { const p = plays.get(tkey(t.title)); if (p) used.add(tkey(t.title)); return { n: t.n, name: t.title, len: len(t), c: p ? p.c : 0, id: p?.id }; });
   let extra = [...plays.entries()].filter(([k]) => !used.has(k)).map(([, p]) => p).sort((a, b) => b.c - a.c);
   if (!tl.length) { list = extra.map((p, i) => ({ ...p, n: i + 1 })); extra = []; }
-  const note = !e.mb?.tracklist && e.discogs?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>` : '';
+  const note = byDg ? `<p class="muted dg-src">${src === 1 ? 'Tracklist and lengths' : 'Some lengths'}: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>` : '';
   return { tl, list, extra, note };
 }
 // pk: edit mode, a click on the row marks the track and its name stays a link; here: the track whose page this is; len: the list knows track lengths

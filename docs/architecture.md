@@ -104,8 +104,8 @@ Archive is tried with the release `mb_raw` is about first, then the album's MBID
 Reads are checked against the `Host` header (DNS-rebinding guard). Writes also need the `X-Admin-Token` header; the
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
-`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`, `discogs-link`; `GET no-album`, `compilations`,
-`cleanup-counts`, `duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`, `track-totals`.
+`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`, `discogs-link`; `GET discogs-candidates`, `discogs-candidate`, `no-album`, `compilations`,
+`singles`, `cleanup-counts`, `duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`, `track-totals`.
 
 `GET track-totals?ids=1,2,3` returns the scrobble count of every listed track (all time) for the bulk-delete
 confirmation. The UI keeps the marked track ids in `DEL` (`admin.js`) across page changes and sends one `hide` op
@@ -118,11 +118,13 @@ everything else and is served before the refresh queues, so the one-request-a-se
 `GET mb-lookup?kind=&id=&key=` answers `pending`, `none`, `error` or `ok` with the preview (current entry, what it
 becomes, the album choices of a recording, whether an album page names another artist, whether the artist is
 already in the library). `POST ops {type: "relink", kind, id, key, album_mbid?, move_artist?}` turns the cached
-answer into a `relink_*` op (`admin._relink_op`), so the client never sends names. After the rebuild the new entries
+answer into a `relink_*` op (`admin._relink_op`), so the client never sends names. The credited artist is matched to a library
+one first (`_in_library`: MBID from the export, name, the MBID our lookup stored in `mb_raw`, credited name) and the op
+carries its `key`; a new artist gets its main name, or the credited one when they are in different scripts. After the rebuild the new entries
 are queued for a normal MusicBrainz refresh (about, genres, lengths, cover) and the response carries `go`, the new
 entity the UI navigates to.
 
-`GET sources?kind=&id=` lists per source (`mb`, `discogs`, `deezer` and `img` for artists / albums, the first three with `chain: true`, `shown` for the one About uses and `needed: false` on the fallbacks while MusicBrainz has the entry; `mb`, `img`, `deezer` and `itunes` for tracks) a status
+`GET sources?kind=&id=` lists per source (`mb`, `discogs`, `deezer` and `img` for artists / albums, the first three with `chain: true`, `shown` for those About uses; `mb`, `deezer`, `itunes` (the chain) and `img` for tracks) a status
 (`ok`, `none` = asked and nothing found, `missing` = not asked yet, `custom` image, `off`), the check date, a detail
 (MBID, found album) and `queued` (null, 0 = being looked up now, n = place in the queue). `POST refresh {kind, id}`
 puts the entity at the end of the *refresh* queue of each worker: `mb.request` (cache ignored; the image is fetched
@@ -146,6 +148,11 @@ Clean-up queues:
   The suggestion is the track's most common non-compilation album, else the earliest ordinary Album (then EP, then
   Single) among the recording's releases. Applying sends `set_album` with `from_album_id`, so only the scrobbles
   under the compilation move.
+- **singles**: tracks on an album MusicBrainz types as Single (its own answer, else the release of that name on the
+  recording), grouped by the official studio albums of the same artist among the recording's releases (`_single_rows`,
+  no request; unpacked answers are kept in `_rel_cache`). `_single_groups` offers each track for one album: one the
+  library has first, then the one with most tracks, then the earliest. **Not this album** is a `dismiss` of kind
+  `single`. Applying sends `set_album` with `from_album_id`.
 - **duplicates**: names are compared with letters and digits only (so spaces, case and punctuation vanish; tracks also
   drop "feat. …"); groups of identical normalised names, plus pairs with a similarity of at least 0.9 inside an
   artist (or inside a three-letter bucket for artists). Albums and tracks are also grouped after `_untagged` strips a
@@ -243,7 +250,8 @@ there is a single release without a master. An ambiguous result is stored as suc
 - `dg_raw(kind, local_id, dgtype, dgid, status, data, checked_at)`: `status` is `ok`, `none` or `ambiguous`; `data`
   is the trimmed JSON shown in About (CC0 fields only, no image URLs). A later search that finds nothing keeps an
   earlier `ok` match and fetches its page again.
-- `dg_pin(kind, local_id, dgtype, dgid)`: links pasted in edit mode (`POST /api/admin/discogs-link {kind, id, url}`,
+- `dg_pin(kind, local_id, dgtype, dgid)`: pages chosen in edit mode from `candidates` / `candidate` (asked live, not stored;
+  the request thread and the worker share the rate limit through `_turn`) or pasted (`POST /api/admin/discogs-link {kind, id, url}`,
   `parse_url`: artist, master or release page). A pinned entity is fetched by id, never searched; an empty url
   removes the pin.
 - `track_len(track_id, length_ms, album_id)`: lengths from a matched album's tracklist, joined to the album's
@@ -252,37 +260,39 @@ there is a single release without a master. An ambiguous result is stored as suc
 API terms: shown data may be at most six hours behind Discogs and kept only as long as needed. `server.about` calls
 `discogs.fresh`: an `ok` answer older than `FRESH` (6 h) is not returned (`discogs: null`, `discogs_updating: true`)
 and is queued ahead of the background jobs; the entity page polls every 3 s and reloads once the new answer is in.
-Each worker pass starts with `prune`, which drops answers (and lengths) for entities whose `mb_raw` turned `ok`, pins
-excepted. `server.listened` uses `dg.track_len` only while Discogs is on.
+Beside a MusicBrainz answer Discogs is only asked when the page opens (`on_view`, by the page MusicBrainz links,
+`linked`). Each worker pass starts with `prune`, which drops such answers once they are older than `FRESH`, pins excepted.
+`server.listened` uses `dg.track_len` only while Discogs is on.
 
 Artist profiles are requested with `Accept: application/vnd.discogs.v2.plaintext+json`, which adds
 `profile_plaintext` (`profile` keeps Discogs markup such as `[a=Name]`); without it `unmark` strips the markup.
 
-`db.connect()` attaches it as `dg` (an empty in-memory stand-in when the file does not exist). The read side never
-mixes sources: `server.about` returns Discogs only when `mb.info` is empty, `listened()` uses `dg.track_len` only
+`db.connect()` attaches it as `dg` (an empty in-memory stand-in when the file does not exist). `server.about` returns
+what every source has, `listened()` uses `dg.track_len` only
 where `mb.track_len` has no `ok` row, and nothing in `discogs.py` writes to `mb.db`. `sources()` adds a `discogs`
 label for artists and albums MusicBrainz has no match for; `mb-missing` rows carry `discogs` (status) and
 `discogs_url`.
 
 ## Deezer fallback (`app/deezer.py`)
 
-The last source for the About block: artists and albums whose MusicBrainz lookup is `none` and that have no `ok`
-Discogs answer (`_jobs`, most scrobbles first, re-scanned every 10 minutes), plus **Refresh data** where
-MusicBrainz found nothing (`wanted`). One daemon thread; every call goes through `_get` (>= 0.25 s between request
+Artists, albums and tracks MusicBrainz was asked about, whatever it answered (`_jobs`, most scrobbles first, re-scanned
+every 10 minutes), plus opened pages Deezer was never asked about (`on_view`) and **Refresh data**. One daemon thread; every call goes through `_get` (>= 0.25 s between request
 starts, shared with the image worker; Deezer's quota error code 4 waits 5 s). `FOUNDFM_NO_DEEZER=1` turns the worker
 off; the image matcher still works.
 
-Matching: `find_artist` takes an exact `name_key` match from `/search/artist`, else the artist of a `/search` track
+Matching: an artist MusicBrainz links to Deezer is fetched by that id (`linked`; the page with most fans if there are several), and `info` hides an answer with another
+id (a namesake found by name earlier). Otherwise `find_artist` takes an exact `name_key` match from `/search/artist`, else the artist of a `/search` track
 hit (the artist search misses some). `find_album` looks in that artist's `/artist/{id}/albums` first, then
 `/search/album` with plain words (the `artist:"…" album:"…"` syntax returns nothing for many artists); the title
 must match by `mb.album_key`, ignoring a "Vol. 1" only one side has (`same_album`); albums before EPs before
-singles, earliest first.
+singles, earliest first. `find_track` searches "artist title" and needs both equal (`mb.title_key`, "Original Mix"
+ignored, other versions kept apart), preferring the artist's linked page, then the album the track was scrobbled with most.
 
 `data/deezer.db` (schema `db.DZ_SCHEMA`): `dz_raw(kind, local_id, dzid, status, data, checked_at)` with trimmed
 JSON (artist: link, release and fan counts, latest releases; album: link, date, label, type, genres, UPC, track
-count, length, tracklist), and `track_len` filled from the album tracklist. A lookup that finds nothing keeps an
-earlier answer. `server.about` returns `deezer` only when neither `mb` nor `discogs` has data (and Discogs is not
-updating); `listened()` uses `dz.track_len` after MusicBrainz and Discogs.
+count, length, tracklist; track: link, album, date, ISRC, length, BPM), and `track_len` filled from the album tracklist
+or the track. A lookup that finds nothing keeps an
+earlier answer. `server.about` always returns what is stored, so nothing disappears when MusicBrainz finds the entry; `listened()` uses `dz.track_len` after MusicBrainz and Discogs.
 
 ## Spotify (`app/spotify.py`)
 
@@ -423,10 +433,14 @@ History pages (`FFM_PAGES`); `controls.js` has the form controls (stepper, segme
 `data-mode`; beside it the preview with its actions, one of them accented: the next step). Charts are
 hand-written SVG. Nothing is loaded from a CDN.
 
-The *About* block shows MusicBrainz data, or `discogsAbout` (labelled "From Discogs", with "Data provided by Discogs"
-linking to the Discogs page, as the API terms require) when only Discogs has the entity, else `deezerAbout` ("From Deezer") when only Deezer has it.
+The *About* block (`mergedAbout`) takes each field from MusicBrainz, else Discogs, else Deezer, else iTunes (`ext.info`);
+genres and other names are joined from all. A note names what the others added, with "Data provided by Discogs" linking to
+the Discogs page whenever Discogs is used (its API terms). `server.about` also returns `near` (genres of the album / artist
+/ albums when no source has any, `near_genres`) and `links` (`links.collect`: one per site, drawn by `siteLinks` with the
+logos of `static/icons.js`; a site in `links.SITES` needs a logo there). While `discogs_updating` or `deezer_updating` is
+set, `pollSources` asks every 2 s and swaps only the block, the tracklist and *Time listened* of the open page.
 
-The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz tracklist (else Discogs', else Deezer's) with the album's scrobbled tracks:
+The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz tracklist (else Discogs', else Deezer's; lengths it lacks come from the next source) with the album's scrobbled tracks:
 titles are matched with letters and digits only, without "feat. …" / "п.у. …", ё = е. Tracks never played are dimmed;
 scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
 back to the scrobbled tracks.
@@ -465,7 +479,7 @@ rows hide their extra columns (and the column heads) below 980 px, clean-up rows
 
 In edit mode the entity header (`entityBar`) has Rename, Merge into…, Set album… (tracks), Change image (artists,
 albums) and **Replace from MusicBrainz…** (`relinkDialog`: paste a link, wait while the lookup runs, check the preview,
-Replace), for artists and albums without a MusicBrainz match **Link Discogs page…** (`discogsDialog`) when Discogs
+Replace), for artists and albums without a MusicBrainz match **Choose Discogs page…** (`discogsDialog`, always behind the Discogs label) when Discogs
 is on, and ends with the source labels from `GET /api/admin/sources` and the
 **Refresh data** button; while anything is queued the labels poll every 2 s and the page reloads (with a fresh image
 URL) once the refresh is stored.

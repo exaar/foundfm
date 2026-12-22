@@ -103,7 +103,8 @@ def itunes(artist, track):
     # the earliest release is the original album, not a later "best of" carrying the same song
     it = min(hits, key=lambda h: h.get("releaseDate") or "9999")
     return {"album": it.get("collectionName"), "title": it.get("trackName"), "artist": it.get("artistName"),
-            "data": {"collection_id": it.get("collectionId"), "release": it.get("releaseDate")}}
+            "data": {"collection_id": it.get("collectionId"), "release": it.get("releaseDate"),
+                     "genre": it.get("primaryGenreName"), "length": it.get("trackTimeMillis")}}
 
 
 LOOKUPS = {"deezer": deezer, "itunes": itunes}
@@ -210,6 +211,22 @@ def entry(tid):
             out[source] = {"status": st, "album": album, "checked_at": at}
         c.close()
     return out
+
+
+def info(tid):
+    """What iTunes knows about a track, for the About block, or None. (Older answers have no genre and length.)"""
+    if not EXT_DB.exists():
+        return None
+    c = sqlite3.connect(f"file:{EXT_DB.as_posix()}?mode=ro", uri=True)
+    try:
+        r = c.execute("SELECT album, data FROM hits WHERE track_id = ? AND source = 'itunes' AND status = 'ok'", (tid,)).fetchone()
+    finally:
+        c.close()
+    if not r:
+        return None
+    d = json.loads(r[1] or "{}")
+    return {"album": r[0], "released": (d.get("release") or "")[:10] or None, "genre": d.get("genre"), "length": d.get("length"),
+            "link": f"https://music.apple.com/album/{d['collection_id']}" if d.get("collection_id") else None}
 
 
 def start():

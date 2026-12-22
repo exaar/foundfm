@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -130,6 +131,13 @@ class DiscogsBase(Base):
         self.addCleanup(c.close)
         return c
 
+    def about(self, kind, lid):
+        c = db.connect()
+        try:
+            return server.about(c, kind, lid)
+        finally:
+            c.close()
+
 
 class TokenOff(DiscogsBase):
     def test_without_token_nothing_is_sent(self):
@@ -141,7 +149,7 @@ class TokenOff(DiscogsBase):
         self.assertTrue(discogs.off())
         self.assertFalse(discogs.start())
         self.assertIsNone(discogs.request("artist", aid))
-        self.assertFalse(discogs.wanted("artist", aid))
+        self.assertFalse(discogs.on_view("artist", aid))
         with mock.patch.object(mb, "STATE", {**mb.STATE, "enabled_worker": False}), \
                 mock.patch.object(server, "refresh_image", lambda *a: None):
             res = server.refresh("artist", aid)
@@ -166,27 +174,24 @@ class FallbackOnly(DiscogsBase):
         self.store_mb("album", al["Greatest Hits"], {"title": "Greatest Hits"})   # MusicBrainz: found
         # Artist A: never looked up by MusicBrainz -> not Discogs' business yet
         self.assertEqual(discogs._jobs(), [("album", al["Awake"])])
-        self.assertTrue(discogs.wanted("album", al["Awake"]))
-        self.assertFalse(discogs.wanted("album", al["Greatest Hits"]))
-        self.assertFalse(discogs.wanted("artist", ar["Artist A"]))
-        self.assertFalse(discogs.wanted("track", self.ids("tracks")["Hero"]))
+        self.assertFalse(discogs.on_view("track", self.ids("tracks")["Hero"]))
 
-    def test_manual_refresh_queues_discogs_only_for_a_miss(self):
+    def test_an_opened_page_asks_discogs_beside_musicbrainz(self):
         self.build()
-        al = self.ids("albums")
-        self.mb_none("album", al["Awake"])
-        self.store_mb("album", al["Greatest Hits"], {"title": "Greatest Hits"})
-        with mock.patch.object(mb, "STATE", {**mb.STATE, "enabled_worker": False}), \
-                mock.patch.object(server, "refresh_image", lambda *a: None):
-            server.refresh("album", al["Greatest Hits"])
-            self.assertEqual(list(discogs._prio), [])
-            server.refresh("album", al["Awake"])
-        import deezer
-        deezer._prio.clear()   # the refresh asked Deezer too; module state must not leak into other tests
-        self.assertEqual(list(discogs._prio), [("album", al["Awake"])])
-        self.assertEqual(discogs.queued("album", al["Awake"]), 1)
+        al = self.ids("albums")["Awake"]
+        link = {"type": "discogs", "url": {"resource": "https://www.discogs.com/release/501"}}
+        self.store_mb("album", al, {"title": "Awake", "relations": [link]})
+        self.assertEqual(discogs._jobs(), [])            # not in the background: it may be shown for six hours only
+        a = self.about("album", al)
+        self.assertEqual((a["discogs"], a["discogs_updating"], list(discogs._prio)), (None, True, [("album", al)]))
+        f = self.fake({"/releases/501": {"id": 501, "title": "Awake"}})
+        self.clock.time = time.time
+        discogs._drain(self.out())
+        self.assertEqual([urllib.parse.urlsplit(r.full_url).path for r in f.reqs], ["/releases/501"])   # the linked page, no search
+        a = self.about("album", al)
+        self.assertEqual((a["discogs"]["id"], a["discogs_updating"], a["mb"]["title"] if "title" in a["mb"] else None), (501, False, None))
 
-    def test_refresh_chain_fallbacks_follow_an_empty_musicbrainz_answer(self):
+    def test_refresh_asks_the_other_sources_after_musicbrainz(self):
         import deezer
         self.build()
         al = self.ids("albums")
@@ -199,8 +204,8 @@ class FallbackOnly(DiscogsBase):
             server.refresh("album", al["Greatest Hits"])
             self.assertEqual((asked, list(discogs._prio), list(deezer._prio)), ([("album", al["Greatest Hits"])], [], []))
             src = server.sources("album", al["Greatest Hits"])["sources"]
-            self.assertEqual([(s["key"], s.get("shown"), s.get("needed")) for s in src if s.get("chain")],
-                             [("mb", True, None), ("discogs", False, False), ("deezer", False, False)])
+            self.assertEqual([(s["key"], s.get("shown")) for s in src if s.get("chain")],
+                             [("mb", True), ("discogs", False), ("deezer", False)])
             self.mb_none("album", al["Greatest Hits"])           # the refreshed answer is empty
             server._after_mb("album", al["Greatest Hits"])
             self.assertEqual(list(discogs._prio), [("album", al["Greatest Hits"])])
@@ -365,7 +370,7 @@ class StoreAndShow(DiscogsBase):
         c = sqlite3.connect(db.DG_DB)
         self.assertEqual(c.execute("SELECT track_id, length_ms FROM track_len").fetchall(), [(tr["Hero"], 200000)])
         c.close()
-        a = server.about("album", al)
+        a = self.about("album", al)
         self.assertIsNone(a["mb"])
         self.assertEqual(a["discogs"]["id"], 500)
         # time listened: the one Awake scrobble (Hero) now has a length
@@ -398,7 +403,7 @@ class StoreAndShow(DiscogsBase):
         self.mb_none("artist", ar)
         self.fake({**self.routes(), "/artists/11": both})
         discogs.lookup(self.out(), "artist", ar)
-        about = json.dumps(server.about("artist", ar))
+        about = json.dumps(self.about("artist", ar))
         self.assertIn("Plays with Helmut Sommer.", about)
         self.assertNotRegex(about, r"\[(a|l|r|m|url)[=\d]")
 
@@ -423,10 +428,9 @@ class StoreAndShow(DiscogsBase):
         L = server.listened(c, " WHERE s.album_id = ?", [al])
         c.close()
         self.assertEqual(L["known_seconds"], 111.0)   # MusicBrainz' length wins over Discogs' 200 s
-        # and once MusicBrainz finds the album, About shows MusicBrainz only
-        self.store_mb("album", al, {"title": "Awake", "id": "x"})
-        self.assertIsNotNone(server.about("album", al)["mb"])
-        self.assertIsNone(server.about("album", al)["discogs"])
+        self.store_mb("album", al, {"title": "Awake", "id": "x"})   # both are returned, the page puts MusicBrainz first
+        a = self.about("album", al)
+        self.assertTrue(a["mb"] and a["discogs"])
 
     def test_nothing_found_later_keeps_the_old_match_refetched(self):
         self.build()
@@ -447,7 +451,7 @@ class StoreAndShow(DiscogsBase):
         self.fake(self.routes())
         out = self.out()
         discogs.lookup(out, "album", al)   # checked_at = fake now
-        a = server.about("album", al)
+        a = self.about("album", al)
         self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Awake", False))
         self.assertEqual(list(discogs._prio), [])
         self.clock.time = lambda: 1_700_000_000 + discogs.FRESH + 1
@@ -456,10 +460,10 @@ class StoreAndShow(DiscogsBase):
         self.assertTrue(page["discogs_updating"])
         self.assertNotIn("Monster", json.dumps(page))   # a Discogs-only track title
         self.assertEqual(list(discogs._prio), [("album", al)])
-        server.about("album", al)   # asked once, not queued twice
+        self.about("album", al)   # asked once, not queued twice
         self.assertEqual(list(discogs._prio), [("album", al)])
         discogs._drain(out)   # the new answer is in: shown again
-        a = server.about("album", al)
+        a = self.about("album", al)
         self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Awake", False))
 
     def test_discogs_lengths_count_only_while_it_is_on(self):
@@ -472,7 +476,7 @@ class StoreAndShow(DiscogsBase):
         discogs.TOKEN = ""   # token removed: Discogs' lengths are no longer used
         self.assertEqual(server.api_album(al)["listened"]["known_seconds"], 0)
 
-    def test_prune_drops_answers_musicbrainz_made_unnecessary(self):
+    def test_prune_drops_old_answers_beside_musicbrainz(self):
         self.build()
         ar, al = self.ids("artists")["Artist A"], self.ids("albums")["Awake"]
         self.mb_none("artist", ar)
@@ -483,6 +487,8 @@ class StoreAndShow(DiscogsBase):
         discogs.lookup(out, "album", al)
         self.assertEqual(discogs.prune(out), 0)
         self.store_mb("album", al, {"title": "Awake", "id": "x"})   # MusicBrainz found the album meanwhile
+        self.assertEqual(discogs.prune(out), 0)
+        self.clock.time = lambda: 1_700_000_000 + discogs.FRESH + 1    # too old to be shown
         self.assertEqual(discogs.prune(out), 1)
         self.assertEqual(discogs.entry("album", al)["status"], "missing")
         self.assertEqual(out.execute("SELECT COUNT(*) FROM track_len").fetchone()[0], 0)
@@ -495,10 +501,47 @@ class StoreAndShow(DiscogsBase):
         self.fake(self.routes())
         discogs.lookup(self.out(), "album", al)
         blob = json.dumps([discogs.status(), discogs.entry("album", al), discogs.info("album", al),
-                           server.sources("album", al), server.about("album", al)])
+                           server.sources("album", al), self.about("album", al)])
         self.assertNotIn(TOKEN, blob)
         raw = Path(db.DG_DB).read_bytes()
         self.assertNotIn(TOKEN.encode(), raw)
+
+
+class ChoosingThePage(DiscogsBase):
+    def test_namesakes_come_with_what_tells_them_apart(self):
+        self.build()
+        ar = self.ids("artists")["Artist A"]
+        f = self.fake({"/database/search?type=artist": {"results": [
+                           hit(13, "Artist AB"), hit(11, "Artist A"), hit(12, "Artist A (2)")]},
+                       "/artists/12/releases": {"pagination": {"items": 7}, "releases": [{"title": "Awake"}, {"title": "Else"}]},
+                       "/artists/12": ARTIST})
+        d = discogs.candidates("artist", ar)
+        self.assertEqual([(i["id"], i["same"]) for i in d["items"]], [(11, True), (12, True), (13, False)])
+        self.assertEqual((d["current"], d["pinned"], len(f.reqs)), (None, False, 1))
+        x = discogs.candidate(ar, 12)
+        self.assertEqual((x["mine"], x["note"]), (["Awake"], "7 releases · Anna A · Band from Somewhere."))
+        self.assertEqual(discogs.entry("artist", ar)["status"], "missing")   # looking stores nothing
+
+    def test_albums_and_a_pasted_link(self):
+        self.build()
+        al = self.ids("albums")["Awake"]
+        self.fake({"/database/search?type=master": {"results": [hit(500, "Artist A - Awake", year="2009", country="US", format=["CD"])]},
+                   "/database/search?type=release": {"results": [hit(501, "Artist A - Awake", master_id=500), hit(9, "Artist A - Awake", master_id=0)]},
+                   "/masters/500": MASTER})
+        d = discogs.candidates("album", al)
+        self.assertEqual([(i["type"], i["id"], i["note"]) for i in d["items"]], [("master", 500, "2009 · US · CD"), ("release", 9, "")])
+        one = discogs.candidates("album", al, "https://www.discogs.com/master/500-x")["items"]
+        self.assertEqual([(i["url"], i["name"]) for i in one], [("https://www.discogs.com/master/500", "Artist A - Awake")])
+        with self.assertRaises(ValueError):
+            discogs.candidates("album", al, "https://www.discogs.com/artist/11")
+
+    def test_a_busy_discogs_is_said_at_once(self):
+        self.build()
+        discogs._backoff[0] = self.clock.monotonic() + 60
+        f = self.fake({})
+        with self.assertRaisesRegex(ValueError, "busy"):
+            discogs.candidates("artist", self.ids("artists")["Artist A"])
+        self.assertEqual(f.reqs, [])
 
 
 class PastedLink(DiscogsBase):
