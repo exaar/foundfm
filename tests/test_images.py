@@ -31,10 +31,10 @@ class TestImages(Base):
         server._caa_urls = lambda eid: self.caa
         self.caa = []
         c = conn()
-        self.tid = c.execute("SELECT id FROM tracks WHERE key = 'hero'").fetchone()[0]
-        self.alid = c.execute("SELECT id FROM albums WHERE key = 'awake'").fetchone()[0]
-        self.arid = c.execute("SELECT id FROM artists WHERE key = 'skillet'").fetchone()[0]
-        self.nid = c.execute("SELECT id FROM tracks WHERE key = 'monster'").fetchone()[0]   # no album
+        self.tid = c.execute("SELECT id FROM tracks WHERE key = 'short song'").fetchone()[0]
+        self.alid = c.execute("SELECT id FROM albums WHERE key = 'second album'").fetchone()[0]
+        self.arid = c.execute("SELECT id FROM artists WHERE key = 'second band'").fetchone()[0]
+        self.nid = c.execute("SELECT id FROM tracks WHERE key = 'loud song'").fetchone()[0]   # no album
         c.close()
 
     def tearDown(self):

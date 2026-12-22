@@ -26,19 +26,19 @@ def release(i, titles, status="Official", rg="G1", date="2020"):
 
 class HandPickedLinks(Base):
     def test_album_link_replaces_the_mbid_of_an_album_of_that_name(self):
-        r = self.build([self.op(1, "relink_album", a="skillet", k="awake", to={"name": "Awake", "mbid": R1}, artist=None),
-                        self.op(2, "relink_album", a="skillet", k="awake", to={"name": "Awake", "mbid": R2}, artist=None)])
+        r = self.build([self.op(1, "relink_album", a="second band", k="second album", to={"name": "Second Album", "mbid": R1}, artist=None),
+                        self.op(2, "relink_album", a="second band", k="second album", to={"name": "Second Album", "mbid": R2}, artist=None)])
         self.assertEqual(r["op_status"][2], "applied")
-        self.assertEqual(self.q("SELECT mbid FROM albums WHERE key = 'awake'")[0][0], R2)
+        self.assertEqual(self.q("SELECT mbid FROM albums WHERE key = 'second album'")[0][0], R2)
 
     def test_track_link_replaces_the_mbid_of_a_track_of_that_name(self):
-        to = {"artist": {"name": "Skillet", "mbid": None}, "track": {"name": "Hero", "mbid": T1}, "album": None}
-        self.build([self.op(1, "relink_track", a="skillet", t="hero", to=to)])
-        self.assertEqual(self.q("SELECT mbid FROM tracks WHERE key = 'hero'")[0][0], T1)
+        to = {"artist": {"name": "Second Band", "mbid": None}, "track": {"name": "Short Song", "mbid": T1}, "album": None}
+        self.build([self.op(1, "relink_track", a="second band", t="short song", to=to)])
+        self.assertEqual(self.q("SELECT mbid FROM tracks WHERE key = 'short song'")[0][0], T1)
 
     def test_a_merge_still_only_fills_a_missing_mbid(self):
-        self.build([self.op(1, "merge_track", a="skillet", **{"from": "hero", "into": "monster"})])
-        self.assertEqual(self.q("SELECT mbid FROM tracks WHERE key = 'monster'")[0][0], "abc-mbid")
+        self.build([self.op(1, "merge_track", a="second band", **{"from": "short song", "into": "loud song"})])
+        self.assertEqual(self.q("SELECT mbid FROM tracks WHERE key = 'loud song'")[0][0], "abc-mbid")
 
 
 class ReleaseChoice(unittest.TestCase):
@@ -104,12 +104,12 @@ class DeezerMatching(unittest.TestCase):
             if path == "/search/artist":
                 return {"data": [{"id": 7, "name": "Band"}]}
             if path == "/artist/7/albums":
-                return {"data": [{"id": 2, "title": "Journey, Vol. 2", "record_type": "album"},
-                                 {"id": 3, "title": "Journey", "record_type": "single", "release_date": "2020"},
-                                 {"id": 1, "title": "Journey", "record_type": "album", "release_date": "2021"}]}
+                return {"data": [{"id": 2, "title": "Long Road, Vol. 2", "record_type": "album"},
+                                 {"id": 3, "title": "Long Road", "record_type": "single", "release_date": "2020"},
+                                 {"id": 1, "title": "Long Road", "record_type": "album", "release_date": "2021"}]}
             return {"data": []}
         with self.fake(answers):
-            self.assertEqual(deezer.find_album("Journey, Vol. 1", "Band")["id"], 1)
+            self.assertEqual(deezer.find_album("Long Road, Vol. 1", "Band")["id"], 1)
             self.assertIsNone(deezer.find_album("Other", "Band"))
 
     def test_album_search_needs_the_same_artist(self):
@@ -136,29 +136,29 @@ class DeezerStore(Base):
 
     def test_album_answer_feeds_about_and_track_lengths(self):
         self.build()
-        alid = self.q("SELECT id FROM albums WHERE key = 'awake'")[0][0]
-        hero = self.q("SELECT id FROM tracks WHERE key = 'hero'")[0][0]
-        full = {"id": 55, "title": "Awake", "link": "https://www.deezer.com/album/55", "release_date": "2009-08-25",
+        alid = self.q("SELECT id FROM albums WHERE key = 'second album'")[0][0]
+        short = self.q("SELECT id FROM tracks WHERE key = 'short song'")[0][0]
+        full = {"id": 55, "title": "Second Album", "link": "https://www.deezer.com/album/55", "release_date": "2009-01-02",
                 "label": "Label", "record_type": "album", "genres": {"data": [{"name": "Rock"}]},
-                "tracks": {"data": [{"title": "Hero", "duration": 187}, {"title": "Monster", "duration": 178}]}}
-        answers = {"/search/artist": {"data": [{"id": 7, "name": "Skillet"}]},
-                   "/artist/7/albums": {"data": [{"id": 55, "title": "Awake", "record_type": "album"}]}, "/album/55": full}
+                "tracks": {"data": [{"title": "Short Song", "duration": 187}, {"title": "Loud Song", "duration": 178}]}}
+        answers = {"/search/artist": {"data": [{"id": 7, "name": "Second Band"}]},
+                   "/artist/7/albums": {"data": [{"id": 55, "title": "Second Album", "record_type": "album"}]}, "/album/55": full}
         out = sqlite3.connect(db.DZ_DB)
         with mock.patch.object(deezer, "_get", lambda path, params=None: answers.get(path)):
             deezer.lookup(out, "album", alid)
         out.close()
         info = deezer.info("album", alid)
-        self.assertEqual((info["released"], info["genres"], len(info["tracklist"])), ("2009-08-25", ["Rock"], 2))
+        self.assertEqual((info["released"], info["genres"], len(info["tracklist"])), ("2009-01-02", ["Rock"], 2))
         c = db.connect()
-        self.assertEqual(c.execute("SELECT length_ms FROM dz.track_len WHERE track_id = ?", (hero,)).fetchone()[0], 187000)
+        self.assertEqual(c.execute("SELECT length_ms FROM dz.track_len WHERE track_id = ?", (short,)).fetchone()[0], 187000)
         c.close()
         self.assertEqual(deezer.entry("album", alid)["url"], "https://www.deezer.com/album/55")
 
     def test_nothing_found_keeps_an_earlier_answer(self):
         self.build()
-        alid = self.q("SELECT id FROM albums WHERE key = 'awake'")[0][0]
+        alid = self.q("SELECT id FROM albums WHERE key = 'second album'")[0][0]
         out = sqlite3.connect(db.DZ_DB)
-        deezer.store(out, "album", alid, 55, {"title": "Awake", "tracklist": []})
+        deezer.store(out, "album", alid, 55, {"title": "Second Album", "tracklist": []})
         with mock.patch.object(deezer, "_get", lambda path, params=None: {"data": []}):
             deezer.lookup(out, "album", alid)
         out.close()
