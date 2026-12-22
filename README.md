@@ -255,8 +255,8 @@ plays (all time 40 %, last 12 months 35 %, last 90 days 25 %), so every build is
 come from [ListenBrainz](https://listenbrainz.org) (by MusicBrainz id) and Deezer, the tracks from the artist's Deezer
 top tracks. "Never played" is strict: any scrobble of the artist, alone or credited ("A feat. B"), any spelling, and
 (with Spotify connected) any artist in your saved tracks or your own playlists counts as known. Requests are slow on
-purpose (Deezer every 0.5 s, ListenBrainz every second) and cached for 30 days, so the first build takes a few
-minutes and later ones are quicker.
+purpose (at most four a second to Deezer, less than one a second to ListenBrainz, 20 per 30 seconds to Spotify) and
+the answers are kept (30 days or longer), so the first build takes a few minutes and later ones are quicker.
 
 Saving finds each track on Spotify (Spotify search; karaoke, cover and tribute versions are rejected, the original
 wins over live, remix and compilation versions). Tracks Spotify does not have are listed under the preview and left

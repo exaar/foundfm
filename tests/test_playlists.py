@@ -17,11 +17,13 @@ import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import db  # noqa: E402
 import edits  # noqa: E402
 import playlists as pl  # noqa: E402
+import deezer  # noqa: E402
 import spotify  # noqa: E402
 
 HEADER = ["uts", "utc_time", "artist", "artist_mbid", "album", "album_mbid", "track", "track_mbid"]
@@ -52,7 +54,7 @@ class FakeWeb:
             self.tags[mbid] = list(tags)
         return i
 
-    def __call__(self, url):
+    def __call__(self, url, timeout=None):
         self.calls.append(url)
         if self.forced:
             x = self.forced.pop(0)
@@ -168,9 +170,15 @@ class Base(unittest.TestCase):
         self.saved_ed = (edits.EDITS_DB, edits.TOKEN_FILE)
         edits.EDITS_DB, edits.TOKEN_FILE = self.tmp / "edits.db", self.tmp / "admin.token"
         self.saved_pl = (pl.PL_DB, pl._http, pl._sleep, dict(pl._last))
-        self.web, self.sleeps = FakeWeb(), []
-        pl.PL_DB, pl._http, pl._sleep = self.tmp / "playlists.db", self.web, self.sleeps.append
+        self.web, self.sleeps, self.skew = FakeWeb(), [], 0.0
+        self.nap_lock = threading.Lock()
+        pl.PL_DB, pl._http, pl._sleep = self.tmp / "playlists.db", self.web, self.nap
         pl._last.clear()
+        self.saved_dz, deezer._last[0] = deezer._last[0], 0.0
+        real = time.monotonic
+        clock = mock.patch.object(time, "monotonic", lambda: real() + self.skew)   # a fake sleep moves the clock
+        clock.start()
+        self.addCleanup(clock.stop)
         self.saved_sp = (spotify._http, spotify.CLIENT_ID, spotify._sleep, spotify._rebuild)
         self.sp = FakeSpotify()
         spotify._http, spotify.CLIENT_ID, spotify._sleep = self.sp, "test-client", self.sleeps.append
@@ -190,11 +198,17 @@ class Base(unittest.TestCase):
         pl.PL_DB, pl._http, pl._sleep, last = self.saved_pl
         pl._last.clear()
         pl._last.update(last)
+        deezer._last[0] = self.saved_dz
         spotify._http, spotify.CLIENT_ID, spotify._sleep, spotify._rebuild = self.saved_sp
         for k, v in self.saved_env.items():
             if v is not None:
                 os.environ[k] = v
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def nap(self, s):
+        with self.nap_lock:
+            self.sleeps.append(s)
+            self.skew += s
 
     def load(self, rows):
         with open(db.DEFAULT_CSV, "w", encoding="utf-8", newline="") as f:
@@ -665,18 +679,13 @@ class TestScopes(Base):
 # ---------------------------------------------------------------- politeness
 class TestPoliteness(Base):
     def test_gap_cache_and_backoff_for_free_sources(self):
-        c = pl._db()
-        try:
-            net = pl.Net(c)
-            mono = [1000.0]
-            real = time.monotonic
-            pl.time.monotonic = lambda: mono[0]
-            try:
+        pl._db().close()
+        with pl.Net() as net:
+            now = time.monotonic()
+            with mock.patch.object(time, "monotonic", lambda: now):
                 net.get(f"{pl.DEEZER}/artist/1/top?limit=10")
                 net.get(f"{pl.DEEZER}/artist/2/top?limit=10")
-            finally:
-                pl.time.monotonic = real
-            self.assertEqual(self.sleeps, [0.5])                      # Deezer: >= 0.5 s apart
+            self.assertEqual(self.sleeps, [0.25])                     # Deezer: >= 0.25 s apart
             n = len(self.web.calls)
             net.get(f"{pl.DEEZER}/artist/1/top?limit=10")
             self.assertEqual(len(self.web.calls), n)                  # cached
@@ -686,7 +695,7 @@ class TestPoliteness(Base):
                                (200, {}, b'{"data":[]}')]
             self.assertEqual(net.get(f"{pl.DEEZER}/artist/3/top?limit=10"), {"data": []})
             backoffs = [s for s in self.sleeps if s >= 1.5]
-            self.assertEqual(backoffs[0], 7.0)                        # Retry-After honoured
+            self.assertAlmostEqual(backoffs[0], 7.0, delta=0.5)       # Retry-After honoured
             self.assertEqual(len(backoffs), 3)                        # 429, 503, quota: each waited
             self.assertEqual(backoffs[1:], sorted(backoffs[1:]))      # growing
             self.web.forced = [(503, {}, b"")] * 5
@@ -695,8 +704,6 @@ class TestPoliteness(Base):
             net.requests = pl.MAX_REQUESTS
             with self.assertRaises(pl.SourceError):
                 net.get(f"{pl.DEEZER}/artist/99/top?limit=10")
-        finally:
-            c.close()
 
     def test_spotify_calls_paced_retried_and_blocked(self):
         self.connect()

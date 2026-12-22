@@ -373,10 +373,20 @@ preview, or was shown within `no_repeat_weeks`. Then per candidate (best first, 
 tracks; a track crediting a known artist drops the candidate, karaoke / cover / tribute titles are skipped and the
 plain version comes first. Caps: `per_artist`, `per_seed`, `per_genre`.
 
-Network (`Net`): one lock, per-host gaps (Deezer 0.5 s, ListenBrainz 1 s), at most `MAX_REQUESTS` per build (the
-build stops early and says so; answers are cached so the next build goes further), 429 / 5xx and Deezer quota errors
-(codes 4, 700, which come with HTTP 200) back off with growing waits honouring `Retry-After` (5 tries per URL, 3
-when the network is down). A host that fails `NET_FAILS` (3) URLs in a row is left out for the rest of the build
+Network (`Net`): `PARALLEL` (4) threads fetch, the build's own thread decides. Stage 1 expands the seeds side by side
+and merges them in seed order; stage 2 looks up to `AHEAD` (8) candidates ahead of the one being picked, so the waits
+for Spotify's pace are used. The picks therefore do not depend on which answer comes first; looking ahead costs a few
+requests for candidates the build does not reach (cached, so the next build has them). Connections are kept and
+reused (`_http`; opening one to ListenBrainz takes seconds), one the server closed is reopened at once, and behind a
+system proxy the requests go through `urllib`. Only Deezer is asked in parallel, 0.25 s between request starts
+through `deezer.turn`, which the background worker uses too (Deezer allows 50 per 5 s for both). ListenBrainz gets one
+request at a time and a 1 s break after each answer: its limit is one call a second, and when calls arrive closer
+together it starts to answer with a "Verifying your browser" page instead of JSON.
+At most `MAX_REQUESTS` per build (the build stops early and says so; answers are cached so the next build goes
+further). 429 / 5xx and Deezer quota errors (codes 4, 700, which come with HTTP 200) pause the host for all threads
+with growing waits honouring `Retry-After` (5 tries per URL). A request without an answer is dropped after 10, 10, 20,
+30 and 30 s (`TIMEOUTS`) and asked again on a new connection; a refused or broken connection gets 3 tries. A host that
+fails `NET_FAILS` (3) URLs in a row (URLs that fail side by side count once) is left out for the rest of the build
 (`SourceDown`, one note) and the build goes on with the other source. `FOUNDFM_NO_DISCOVERY=1` turns these requests
 off.
 

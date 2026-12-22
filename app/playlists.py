@@ -17,14 +17,18 @@ FoundFM only ever writes to playlists it created itself: their ids are stored wh
 any other id. It never deletes a playlist and never touches Liked Songs.
 
 Everything lives in data/playlists.db (builders, owned playlist ids, the last preview, artists shown, an HTTP cache).
-Network: Deezer >= 0.5 s and ListenBrainz >= 1 s between requests, answers cached for weeks, 429 / 5xx back off.
+Network: kept connections; Deezer a few requests at a time, >= 0.25 s apart (shared with app/deezer.py), ListenBrainz
+one at a time with a 1 s break, answers cached for weeks, 429 / 5xx back off.
 FOUNDFM_NO_DISCOVERY=1 switches the discovery sources off (test instances); history builders still work.
 
     python app/playlists.py list
     python app/playlists.py build <name> [--save]     e.g. from a weekly scheduled task
 """
 import collections
+import contextlib
 import difflib
+import functools
+import http.client
 import json
 import math
 import os
@@ -38,10 +42,12 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from multiprocessing.pool import ThreadPool   # daemon threads: a running build never holds up the server's exit
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import db as dbmod  # noqa: E402
+import deezer  # noqa: E402
 import spotify  # noqa: E402
 
 PL_DB = dbmod.DATA / "playlists.db"
@@ -50,7 +56,10 @@ DEEZER = "https://api.deezer.com"
 LB_API = "https://api.listenbrainz.org/1"
 LB_LABS = "https://labs.api.listenbrainz.org"
 LB_ALGO = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
-GAP = {"api.deezer.com": 0.5, "api.listenbrainz.org": 1.0, "labs.api.listenbrainz.org": 1.0}
+GAP = 1.0              # ListenBrainz ("never more than ONE call per second"): from an answer to the next request
+TIMEOUTS = (10, 10, 20, 30, 30)   # seconds per try: a hung request is dropped early, a slow answer still gets 30 s
+PARALLEL = 4           # discovery threads; only Deezer is asked in parallel, its limit is in deezer.turn
+AHEAD = 8              # candidates looked up ahead of the one being picked
 CACHE_DAYS = 30
 HIT_DAYS = 365         # a found Spotify track keeps its URI; re-searching it only costs quota
 MAX_SEARCHES = 150     # Spotify search requests per build (a track takes 1-3); the rest is cache/history only
@@ -92,7 +101,7 @@ SORTS = ("plays", "recent", "oldest", "shuffle")
 JOB = {"running": False, "name": None, "step": None, "error": None, "started": None, "finished": None}
 _job_lock = threading.Lock()
 _net_lock = threading.Lock()
-_last = {}             # host -> monotonic time of the last request start
+_last = {}             # ListenBrainz host -> monotonic time its last request ended
 _sleep = time.sleep
 
 
@@ -106,6 +115,10 @@ class SourceError(RuntimeError):
 
 class SourceDown(SourceError):
     """The host failed NET_FAILS URLs in a row: not asked again in this build."""
+
+
+class Dropped(ConnectionError):
+    """The server had closed a kept connection: worth one more try on a new one, not a network failure."""
 
 
 # ---------------------------------------------------------------- storage
@@ -475,70 +488,168 @@ def library_artists(c, force=False):
 
 
 # ---------------------------------------------------------------- Deezer + ListenBrainz (discovery)
-def _http(url):
-    """-> (status, headers, body bytes); HTTP errors are returned, network errors raise."""
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+HEADERS = {"User-Agent": UA, "Accept": "application/json"}
+_idle = {}             # (scheme, host) -> open connections nobody is using
+
+
+def _http(url, timeout):
+    """-> (status, headers, body bytes); HTTP errors are returned, network errors raise OSError. Connections are kept
+    and reused: the TLS handshake often takes longer than the answer."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(u.hostname):
+        return _urllib(url, timeout)   # http.client knows nothing about the system's proxy
+    idle = _idle.setdefault((u.scheme, u.netloc), [])
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        con, kept = idle.pop(), True
+    except IndexError:
+        con, kept = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}[u.scheme](u.netloc), False
+    con.timeout = timeout
+    if con.sock:
+        con.sock.settimeout(timeout)
+    try:
+        con.request("GET", u.path + ("?" + u.query if u.query else ""), headers=HEADERS)
+        r = con.getresponse()
+        raw = r.read()
+    except (OSError, http.client.HTTPException) as e:
+        con.close()
+        if kept:
+            _close_idle(idle)          # the others are older still: the next try gets a new one
+            if not isinstance(e, TimeoutError):
+                raise Dropped(str(e)) from e
+        if not isinstance(e, OSError):
+            raise ConnectionError(f"{type(e).__name__}: {e}") from e
+        raise
+    if con.sock:                       # None: the server asked to close it
+        idle.append(con)
+    if r.status in (301, 302, 303, 307, 308):
+        return _urllib(url, timeout)   # follows redirects
+    return r.status, r.headers, raw
+
+
+def _urllib(url, timeout):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=timeout) as r:
             return r.status, r.headers, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers, e.read()
+    except http.client.HTTPException as e:
+        raise ConnectionError(f"{type(e).__name__}: {e}") from e
+
+
+def _close_idle(idle):
+    with contextlib.suppress(IndexError):   # empty; other threads take from it too
+        while True:
+            idle.pop().close()
+
+
+def _timed_out(e):
+    return isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)   # urllib wraps it
 
 
 class Net:
-    """The discovery sources' only door: one request at a time per host with a gap, a per-build budget, a cache in
+    """The discovery sources' only door, used from PARALLEL threads: pacing per host, a per-build budget, a cache in
     playlists.db, and back-off on 429 / 5xx / Deezer's "quota" errors."""
 
-    def __init__(self, c):
-        self.c, self.requests, self.by_host, self.errors = c, 0, collections.Counter(), 0
+    def __init__(self):
+        self.requests, self.by_host, self.errors = 0, collections.Counter(), 0
         self.fails, self.down = collections.Counter(), set()   # a host failing NET_FAILS URLs in a row is left out
+        self.failed_at, self.pause = {}, {}   # host -> monotonic time: of its last failed URL; until then ask nothing
+        self.failed_urls = collections.defaultdict(set)        # host -> the URLs behind `fails`
+        self.lock, self.busy = threading.Lock(), collections.defaultdict(threading.Lock)
+        self.pool, self.closed = ThreadPool(PARALLEL), False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True     # nothing new is sent; a request under way gets a moment, a hung one is not waited for
+        self.pool.close()
+        end = threading.Thread(target=self.pool.join, daemon=True)
+        end.start()
+        end.join(2)
+        for idle in list(_idle.values()):
+            _close_idle(idle)
 
     def get(self, url, days=CACHE_DAYS, key=None):
         key = key or url
-        row = self.c.execute("SELECT fetched_at, body FROM http_cache WHERE key = ?", (key,)).fetchone()
-        if row and time.time() - row[0] < days * DAY:
-            return json.loads(row[1]) if row[1] else None
-        body = self._fetch(url)
-        self.c.execute("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)",
-                       (key, int(time.time()), None if body is None else json.dumps(body)))
-        self.c.commit()
-        return body
+        with self.lock:
+            busy = self.busy[key]
+        with busy, contextlib.closing(sqlite3.connect(PL_DB, timeout=15)) as c:   # SQLite: one connection per thread
+            row = c.execute("SELECT fetched_at, body FROM http_cache WHERE key = ?", (key,)).fetchone()
+            if row and time.time() - row[0] < days * DAY:
+                return json.loads(row[1]) if row[1] else None
+            body = self._fetch(url)
+            c.execute("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)",
+                      (key, int(time.time()), None if body is None else json.dumps(body)))
+            c.commit()
+            return body
 
     def _fetch(self, url):
         host = urllib.parse.urlparse(url).netloc
+        with contextlib.nullcontext() if DEEZER.endswith(host) else _net_lock:   # ListenBrainz: one URL at a time
+            began = time.monotonic()
+            try:
+                body = self._try(url, host)
+            except SourceError:
+                with self.lock:   # URLs that failed side by side count once: one outage must not use up NET_FAILS
+                    if (self.requests < MAX_REQUESTS and began >= self.failed_at.get(host, 0)
+                            and url not in self.failed_urls[host]):   # one bad URL wanted by several threads: once
+                        self.failed_urls[host].add(url)
+                        self.fails[host] += 1
+                        self.failed_at[host] = time.monotonic()
+                        if self.fails[host] >= NET_FAILS:
+                            self.down.add(host)
+                raise
+            with self.lock:
+                self.fails[host] = 0
+                self.failed_urls[host].clear()
+            return body
+
+    def _send(self, url, host, timeout):
+        """One request in its turn."""
         if host in self.down:
             raise SourceDown(f"{host}: left out of this build, it kept failing")
-        try:
-            body = self._try(url, host)
-        except SourceError:
-            if self.requests < MAX_REQUESTS:
-                self.fails[host] += 1
-                if self.fails[host] >= NET_FAILS:
-                    self.down.add(host)
-            raise
-        self.fails[host] = 0
-        return body
-
-    def _try(self, url, host):
-        delay, tries = 2.0, 5
-        for attempt in range(tries):
-            last = attempt == tries - 1
+        if self.closed:
+            raise SourceError("the build is over")
+        with self.lock:
             if self.requests >= MAX_REQUESTS:
                 raise SourceError(f"request budget of this build used up ({MAX_REQUESTS})")
-            with _net_lock:
-                gap = _last.get(host, 0) + GAP.get(host, 1.0) - time.monotonic()
-                if gap > 0:
-                    _sleep(gap)
-                _last[host] = time.monotonic()
             self.requests += 1
             self.by_host[host] += 1
+        wait = self.pause.get(host, 0) - time.monotonic()
+        if wait > 0:
+            _sleep(wait)
+        if DEEZER.endswith(host):
+            deezer.turn(_sleep)
+            return _http(url, timeout)
+        gap = _last.get(host, 0) + GAP - time.monotonic()
+        if gap > 0:
+            _sleep(gap)
+        try:
+            return _http(url, timeout)
+        finally:   # counted from here: opening a connection takes seconds, so request starts say little
+            _last[host] = time.monotonic()
+
+    def _back_off(self, host, seconds):
+        with self.lock:   # for every thread: the host is busy, not the URL
+            self.pause[host] = max(self.pause.get(host, 0), time.monotonic() + seconds)
+
+    def _try(self, url, host):
+        delay, tries, broken = 2.0, len(TIMEOUTS), 0
+        for attempt in range(tries):
+            last = attempt == tries - 1
             try:
-                s, h, raw = _http(url)
+                try:
+                    s, h, raw = self._send(url, host, TIMEOUTS[attempt])
+                except Dropped:
+                    s, h, raw = self._send(url, host, TIMEOUTS[attempt])
             except OSError as e:   # network down: retry a little, then give up on this source
-                if attempt >= 2:
+                broken += not _timed_out(e)
+                if last or broken >= 3:
                     raise SourceError(f"{host}: {type(e).__name__}") from None
-                _sleep(delay)
-                delay *= 2
+                if not _timed_out(e):   # a hung request has waited long enough: ask again at once
+                    _sleep(delay)
+                    delay *= 2
                 continue
             if s == 429 or s >= 500:
                 if last:
@@ -547,7 +658,7 @@ class Net:
                     ra = float(h.get("Retry-After") or h.get("X-RateLimit-Reset-In") or 0)
                 except (TypeError, ValueError):
                     ra = 0
-                _sleep(min(max(ra, delay), 60))
+                self._back_off(host, min(max(ra, delay), 60))
                 delay = min(delay * 2, 60)
                 continue
             if s in (400, 404):
@@ -563,7 +674,7 @@ class Net:
                 if code in (4, 700):        # quota exceeded, service busy
                     if last:
                         break
-                    _sleep(delay)
+                    self._back_off(host, delay)
                     delay = min(delay * 2, 60)
                     continue
                 if code == 800:             # no data
@@ -814,7 +925,13 @@ def build_discover(c, lib, r, rng, match, out, name):
     if discovery_off():
         out["notes"].append("discovery sources are switched off on this instance (FOUNDFM_NO_DISCOVERY)")
         return
-    net = Net(c)
+    with Net() as net:
+        _discover(net, c, lib, r, rng, match, out, name)
+
+
+def _discover(net, c, lib, r, rng, match, out, name):
+    """Threads only fetch (`expand`, `facts`); everything that decides runs here, in a fixed order, so the picks do not
+    depend on which answer comes first."""
     ref = lib.execute("SELECT MAX(ts) FROM scrobbles").fetchone()[0] or int(time.time())
     gen = _genres(lib)
     known = set()
@@ -872,14 +989,13 @@ def build_discover(c, lib, r, rng, match, out, name):
             if v and not cd.get(kk):
                 cd[kk] = v
 
-    def neighbours(nm, mbid, dz_id=None):
+    def neighbours(nm, mbid, dz_id, notes):
         """-> [(name, mbid, deezer id, fans, closeness 0..1, source)] from ListenBrainz and Deezer."""
         res = []
         try:
             sims = net.similar(mbid) if mbid else []
         except SourceError as e:
-            net.errors += 1
-            out["notes"].append(f"ListenBrainz: {e}")
+            notes.append(f"ListenBrainz: {e}")
             sims = []
         top = max((s["score"] for s in sims), default=0) or 1
         res += [(s["name"], s["mbid"], None, None, s["score"] / top, "ListenBrainz") for s in sims]
@@ -889,62 +1005,86 @@ def build_discover(c, lib, r, rng, match, out, name):
                 dz_id = dz and dz["id"]
             rel = net.deezer_related(dz_id) if dz_id else []
         except SourceError as e:
-            net.errors += 1
-            out["notes"].append(f"Deezer: {e}")
+            notes.append(f"Deezer: {e}")
             rel = []
         rel = rel[:40]
         res += [(x["name"], None, x["id"], x["fans"], 0.8 * (1.0 - 0.6 * i / max(1, len(rel) - 1)), "Deezer")
                 for i, x in enumerate(rel)]
         return res
 
-    for sid, seed, w in seeds:
-        hop1 = []
-        for nm, mbid, dz_id, fans, m, src in neighbours(seed, mbids.get(sid)):
+    def expand(row):
+        """One seed -> (the add() calls it leads to, notes)."""
+        (sid, seed, w), found, notes, hop1 = row, [], [], []
+        if net.requests >= MAX_REQUESTS:
+            return found, notes
+        for nm, mbid, dz_id, fans, m, src in neighbours(seed, mbids.get(sid), None, notes):
             if not fresh(nm, mbid):
                 continue
             hop1.append((m, nm, mbid, dz_id))
             if max_fans is None or fans is None or fans <= max_fans:
-                add(nm, seed, w, m, 1.0, src, mbid=mbid, dz_id=dz_id, fans=fans)
+                found.append(functools.partial(add, nm, seed, w, m, 1.0, src, mbid=mbid, dz_id=dz_id, fans=fans))
         if r["hops"] == 2:   # similar of the closest new similar artists: further out, usually smaller
             for m1, nm1, mbid1, dz1 in sorted(hop1, key=lambda x: -x[0])[:2]:
                 if net.requests >= MAX_REQUESTS:
                     break
-                for nm, mbid, dz_id, fans, m, src in neighbours(nm1, mbid1, dz1):
+                for nm, mbid, dz_id, fans, m, src in neighbours(nm1, mbid1, dz1, notes):
                     if fresh(nm, mbid) and (max_fans is None or fans is None or fans <= max_fans):
-                        add(nm, seed, w, 0.5 * m1 * m, 1.0, src, mbid=mbid, dz_id=dz_id, fans=fans)
-        if net.requests >= MAX_REQUESTS:
-            break
+                        found.append(functools.partial(add, nm, seed, w, 0.5 * m1 * m, 1.0, src, mbid=mbid,
+                                                       dz_id=dz_id, fans=fans))
+        return found, notes
+
+    for found, notes in net.pool.imap(expand, seeds):   # in the order of `seeds`
+        for put in found:
+            put()
+        out["notes"] += notes
+        net.errors += len(notes)
     out["stats"]["candidates"] = len(cands)
     ranked = sorted(cands.values(), key=lambda cd: -(cd["score"] * (0.6 + 0.8 * rng.random())))   # a new mix each time
     caps = Caps(r)
-    for cd in ranked:
+
+    def top_seed(cd):
+        return cd["seeds"].most_common(1)[0][0]
+
+    def unwanted(cd):
+        ak = artist_key(cd["name"])
+        return ak in recent or artist_keys(cd["name"]) & avoid or not caps.ok(ak, seed=top_seed(cd))
+
+    def facts(cd):
+        """-> (tags, top tracks) of a candidate, or None when it has too few or too many fans."""
+        tags = _clean_tags(net.tags(cd["mbid"])) if cd.get("mbid") else []
+        if not cd.get("dz_id"):
+            dz = net.deezer_artist(cd["name"])
+            if dz:
+                cd.update(dz_id=dz["id"], fans=dz["fans"])
+        fans = cd.get("fans") or 0
+        if not cd.get("dz_id") or fans < (r["min_fans"] or 0) or (max_fans is not None and fans > max_fans):
+            return None
+        tops = net.deezer_top(cd["dz_id"])
+        if tops and not tags:
+            tags = _clean_tags(net.deezer_genres(tops[0]["album_id"]))
+        return tags, tops
+
+    asked = {}   # position in `ranked` -> the facts() under way: Spotify's pace is slower, so use its waits
+    for i, cd in enumerate(ranked):
         if len(out["tracks"]) >= r["size"] or len(out["unmatched"]) >= 3 * r["size"] or net.requests >= MAX_REQUESTS:
             break
-        ak = artist_key(cd["name"])
+        ak, seed = artist_key(cd["name"]), top_seed(cd)
         if ak in recent:
             out["stats"]["skipped_recent"] = out["stats"].get("skipped_recent", 0) + 1
+        if unwanted(cd):
             continue
-        if artist_keys(cd["name"]) & avoid:
-            continue
-        seed = cd["seeds"].most_common(1)[0][0]
-        if not caps.ok(ak, seed=seed):
-            continue
+        for j in range(i, min(i + AHEAD, len(ranked))):
+            if j not in asked and not unwanted(ranked[j]):
+                asked[j] = net.pool.apply_async(facts, (ranked[j],))
         try:
-            tags = _clean_tags(net.tags(cd["mbid"])) if cd.get("mbid") else []
-            if not cd.get("dz_id"):
-                dz = net.deezer_artist(cd["name"])
-                if dz:
-                    cd.update(dz_id=dz["id"], fans=dz["fans"])
-            fans = cd.get("fans") or 0
-            if not cd.get("dz_id") or fans < (r["min_fans"] or 0) or (max_fans is not None and fans > max_fans):
-                continue
-            tops = net.deezer_top(cd["dz_id"])
-            if tops and not tags:
-                tags = _clean_tags(net.deezer_genres(tops[0]["album_id"]))
+            found = asked[i].get()
         except SourceError as e:
             net.errors += 1
             out["notes"].append(str(e) if isinstance(e, SourceDown) else f"{cd['name']}: {e}")
             continue
+        if not found:
+            continue
+        tags, tops = found
         if not tops or not _wants_genre(tags, r):
             continue
         genre = tags[0] if tags else None

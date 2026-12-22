@@ -8,7 +8,8 @@ Matching: the artist's name must be equal after normalisation (the artist search
 search, since Deezer's artist search misses some); an album is looked for in that artist's own discography first,
 then in an album search, and its title must be equal by `mb.album_key` ("Vol. 1" on one side only is ignored).
 
-No key. One request start every 0.25 s at most (Deezer allows 50 per 5 s); its quota error waits 5 s.
+No key. One request start every 0.25 s at most (Deezer allows 50 per 5 s), playlist builds included (`turn`); its
+quota error waits 5 s.
 FOUNDFM_NO_DEEZER=1 switches the fallback off (test instances); covers still use `find_artist` / `find_album`.
 """
 import collections
@@ -65,15 +66,21 @@ def _open(url):
         return json.load(r)
 
 
+def turn(sleep=time.sleep):
+    """Wait until the next request to Deezer may start. The worker, the images and the playlist builder
+    (app/playlists.py) all start here, so together they stay GAP apart."""
+    with _lock:
+        wait = _last[0] + GAP - time.monotonic()
+        if wait > 0:
+            sleep(wait)
+        _last[0] = time.monotonic()
+
+
 def _get(path, params=None):
     """One rate-limited GET -> parsed JSON, or None when Deezer has no such entry."""
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     for _ in range(6):
-        with _lock:
-            wait = _last[0] + GAP - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            _last[0] = time.monotonic()
+        turn()
         STATE["requests"] += 1
         try:
             d = _open(url)
