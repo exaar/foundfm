@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import activity  # noqa: E402
 import db as dbmod  # noqa: E402
 import mb  # noqa: E402
 
@@ -216,13 +217,15 @@ def lookup(out, kind, lid):
         return
     name, artist = job
     STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
+    activity.begin("deezer", kind, lid, name, artist)
     dzid, data = fetch(kind, name, artist)
     if not data and out.execute("SELECT 1 FROM dz_raw WHERE kind = ? AND local_id = ? AND status = 'ok'",
                                 (kind, lid)).fetchone():
         out.execute("UPDATE dz_raw SET checked_at = ? WHERE kind = ? AND local_id = ?", (int(time.time()), kind, lid))
         out.commit()
-        return
-    store(out, kind, lid, dzid, data)
+    else:
+        store(out, kind, lid, dzid, data)
+    activity.end("deezer", data)
 
 
 # ---------------------------------------------------------------- worker
@@ -304,6 +307,7 @@ def run_once(out):
             STATE["checked"] += 1
     finally:
         STATE.update(running=False, current=None)
+        activity.idle("deezer")
 
 
 def worker():

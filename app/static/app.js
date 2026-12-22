@@ -845,12 +845,7 @@ async function lastCard() {
     [S, { items: YEARS }] = await Promise.all([api('/api/summary'), api('/api/years')]);
     initTz(S.tz, S.tz_offset);
     if (!/^(7d|1m|3m|6m|12m|all|y\d{4})$/.test(period)) period = '12m';
-    const foot = async () => {
-      let m = '';
-      try { const d = await api('/api/mb'); if (!d.enabled) m = ' · MusicBrainz lookups are off (set a contact in data/config.json)'; else m = ` · MusicBrainz: ${fmt(d.done)} / ${fmt(d.total)} artists, albums and tracks looked up (max 1 request/s)${d.running && d.eta_hours ? `, ~${d.eta_hours} h left` : ''}`; } catch { /* ignore */ }
-      $('#foot').textContent = `Library built from ${S.source} · ${fmt(S.total)} scrobbles · times shown in ${S.tz} · artwork from Deezer, cached on this machine${m}`;
-    };
-    foot(); lastCard(); setInterval(() => { foot(); lastCard(); }, 30000);
+    lastCard(); setInterval(lastCard, 30000);
     // a reload stays on the same list page and at the same place
     let was = null;
     try { was = JSON.parse(sessionStorage.getItem('ffm.place')); } catch { /* ignore */ }

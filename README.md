@@ -74,6 +74,10 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 The sidebar holds the pages and your last scrobble; on a narrow window it shrinks to icons, on a phone it becomes a bar
 at the bottom.
 
+The small ring beside the logo shows how far the background [lookups](#musicbrainz-details) are; a dot circles in it while
+they run. A click opens a window with the progress for artists, albums and tracks, the name being looked up right now and
+the latest answers.
+
 **Settings**, at the bottom of the sidebar:
 
 - **Chart style**: the overview's chart as bars or as a smooth wave.
@@ -284,7 +288,7 @@ items first, and is resumable.
 - MusicBrainz asks every client to identify itself, so you must set `contact` (your e-mail or a URL) in the
   configuration. Without it the lookups stay off and the rest of the app works normally.
 - A full library takes days (about 40k lookups for 60k scrobbles, and the server is often busy). The interface
-  fills in as results arrive; the footer shows progress.
+  fills in as results arrive; the ring beside the logo shows progress.
 - *Time listened* is the sum of the known track lengths, extrapolated for tracks not looked up yet, and labelled
   as an estimate.
 - Raw answers are stored compressed in `data/mb.db`.
@@ -480,6 +484,7 @@ app/server.py       HTTP server, read API, images, admin routes
 app/db.py           CSV -> SQLite, replays the edit log, stable ids
 app/edits.py        edit log, undo, rebuild
 app/admin.py        edit requests, clean-up queues, custom images
+app/activity.py     what the lookups ask about now and found last
 app/mb.py           MusicBrainz harvester (1 request per second), recording re-check
 app/ext.py          Deezer / iTunes album lookups for tracks without an album
 app/discogs.py      Discogs fallback for artists / albums MusicBrainz has no match for (needs a token)
@@ -487,7 +492,7 @@ app/deezer.py       Deezer fallback for artists / albums neither has, and the De
 app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
 app/playlists.py    playlist builders: rules, discovery (ListenBrainz, Deezer), Spotify matching and saving
 app/config.py       settings
-app/static/         the web app (index.html, app.js, admin.js, cleanup.js, controls.js, playlists.js, style.css)
+app/static/         the web app (index.html, app.js, lookups.js, admin.js, cleanup.js, controls.js, playlists.js, style.css)
 tests/              unit tests and the admin end-to-end check
 docs/architecture.md
 AGENTS.md           instructions for an AI agent handling an export

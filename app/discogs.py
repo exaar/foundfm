@@ -34,6 +34,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import activity  # noqa: E402
 import config  # noqa: E402
 import db as dbmod  # noqa: E402
 import mb  # noqa: E402
@@ -351,6 +352,7 @@ def store(out, kind, lid, dgtype, dgid, status, data):
     if kind == "album":
         _store_lengths(out, lid, data)
     out.commit()
+    activity.end("discogs", status == "ok")
 
 
 def lookup(out, kind, lid):
@@ -361,6 +363,7 @@ def lookup(out, kind, lid):
         return
     name, artist = job
     STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
+    activity.begin("discogs", kind, lid, name, artist)
     pin = out.execute("SELECT dgtype, dgid FROM dg_pin WHERE kind = ? AND local_id = ?", (kind, lid)).fetchone()
     if pin:
         dgtype, dgid = pin
@@ -499,6 +502,7 @@ def run_once(out):
             STATE["checked"] += 1
     finally:
         STATE.update(running=False, current=None)
+        activity.idle("discogs")
     return n
 
 

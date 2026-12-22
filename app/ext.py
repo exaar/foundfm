@@ -22,6 +22,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import activity  # noqa: E402
 import db as dbmod  # noqa: E402
 import mb  # noqa: E402
 
@@ -126,6 +127,7 @@ _prio_cv = threading.Condition()
 def _ask(c, tid, name, artist, sources, done):
     for source in sources:
         STATE["current"] = f"{source}: {artist} - {name}"
+        activity.begin("ext", "track", tid, name, artist, source)
         try:
             h = LOOKUPS[source](artist, name)
         except Exception as e:  # not cached: asked again on the next start
@@ -137,6 +139,7 @@ def _ask(c, tid, name, artist, sources, done):
                    h and json.dumps(h["data"]), int(time.time())))
         c.commit()
         done.add((tid, source))
+        activity.end("ext", h)
 
 
 def request(tid):
@@ -181,18 +184,20 @@ def worker():
     c = sqlite3.connect(EXT_DB, timeout=10)
     done = set(c.execute("SELECT track_id, source FROM hits"))
     jobs = _jobs()
-    STATE.update(running=True, total=len(jobs), checked=sum(1 for t, *_ in jobs if (t, "itunes") in done))
+    STATE.update(running=True, total=len(jobs), checked=0)   # tracks asked before are passed at once and count too
     for tid, name, artist, _n in jobs:
         _drain(c, done)
         _ask(c, tid, name, artist, [s for s in LOOKUPS if (tid, s) not in done], done)
         STATE["checked"] += 1
     STATE.update(running=False, current=None)
+    activity.idle("ext")
     while True:  # all asked: keep serving refresh requests
         with _prio_cv:
             while not _prio:
                 _prio_cv.wait()
         _drain(c, done)
         STATE["current"] = None
+        activity.idle("ext")
 
 
 def entry(tid):

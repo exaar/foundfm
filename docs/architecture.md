@@ -66,7 +66,7 @@ Do not delete `ids.db` unless you also discard `mb.db` and `data/img/`.
 ## Read API (`app/server.py`)
 
 `/api/summary`, `/api/period`, `/api/top`, `/api/scrobbles`, `/api/timeline`, `/api/heatmap`, `/api/dist`,
-`/api/years`, `/api/search`, `/api/genres`, `/api/mb`, `/api/artist|album|track/<id>`, `/img/<kind>/<id>`,
+`/api/years`, `/api/search`, `/api/genres`, `/api/mb`, `/api/lookups`, `/api/artist|album|track/<id>`, `/img/<kind>/<id>`,
 `/img/deezer/<album id>`.
 Period filters are `from` / `to` Unix timestamps; `artist_id` / `album_id` / `track_id` narrow any of them
 (`/api/top?type=albums&artist_id=…` is the per-artist album list). Per-day and per-hour statistics use the configured
@@ -424,6 +424,10 @@ back to the scrobbled tracks.
 The shell (`index.html`) is a sidebar (nav, the Edit toggle with the edit-mode pages under it, last scrobble) and a top bar (page title, search); pages carry no
 title of their own, `route()` sets `#ptitle` from the active nav link. Below 1180 px the sidebar shrinks to icons, below
 640 px it is a bottom bar. `lastCard()` refreshes the last scrobble every 30 s, and the summary when a newer play is in.
+
+The ring beside the logo and its window (`lookups.js`) read `/api/lookups` (every 30 s, every 2 s while the window is open,
+not at all in a hidden tab): `mb.status()`, `now` and `recent` from `activity.py`, where every lookup worker reports the
+entity it asks about (`begin`) and the answer (`end`). It is kept in memory only, so it starts empty after a restart.
 
 `api()` keeps library-wide answers (`KEEP`) for a minute; every admin POST, `reload()` and a new scrobble empty them
 (`forget`). Images seen before are written into the HTML by `art()`, so only new ones fade in. Toggling edit mode calls

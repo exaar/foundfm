@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import db as dbmod  # noqa: E402
 import mb  # noqa: E402
+import activity  # noqa: E402
 import admin  # noqa: E402
 import edits  # noqa: E402
 import spotify  # noqa: E402
@@ -89,6 +90,12 @@ def listened(c, w, a):
 
 def api_mb(q):
     return mb.status()
+
+
+def api_lookups(q):
+    """The lookup window: MusicBrainz progress, what each worker asks about now and what they found last."""
+    now = [n for n in map(activity.now, ("musicbrainz", "discogs", "deezer", "ext")) if n]
+    return {"mb": mb.status(), "now": now, "recent": activity.recent()}
 
 
 def api_genres(q):
@@ -660,7 +667,7 @@ def image_for(kind, eid):
 ROUTES = {
     "/api/summary": api_summary, "/api/period": api_period, "/api/top": api_top,
     "/api/scrobbles": api_scrobbles, "/api/timeline": api_timeline, "/api/heatmap": api_heatmap,
-    "/api/dist": api_dist, "/api/years": api_years, "/api/search": api_search, "/api/mb": api_mb, "/api/genres": api_genres,
+    "/api/dist": api_dist, "/api/years": api_years, "/api/search": api_search, "/api/mb": api_mb, "/api/lookups": api_lookups, "/api/genres": api_genres,
 }
 
 

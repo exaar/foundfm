@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import db  # noqa: E402
+import activity  # noqa: E402
 import edits  # noqa: E402
 
 HEADER = ["uts", "utc_time", "artist", "artist_mbid", "album", "album_mbid", "track", "track_mbid"]
@@ -120,6 +121,17 @@ class TestBuild(Base):
 
 
 class TestStableIds(Base):
+    def test_lookup_window_shows_the_current_name_and_the_last_answers(self):
+        self.addCleanup(activity._recent.clear)
+        self.addCleanup(activity.idle, "w")
+        activity._recent.clear()
+        activity.begin("w", "track", 1, "Song", "Band", source="itunes")
+        self.assertEqual(activity.now("w"), {"source": "itunes", "kind": "track", "id": 1, "name": "Song", "artist": "Band"})
+        activity.end("w", None)
+        activity.end("w", True)      # nothing is being asked: not an answer
+        self.assertIsNone(activity.now("w"))
+        self.assertEqual([(r["name"], r["found"]) for r in activity.recent()], [("Song", False)])
+
     def test_batch_shares_one_time_and_is_undone_together(self):
         saved, edits.EDITS_DB = edits.EDITS_DB, self.tmp / "edits.db"
         try:

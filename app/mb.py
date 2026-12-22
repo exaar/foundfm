@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python -I app/mb.py ...` from the project folder
+import activity  # noqa: E402
 import config  # noqa: E402
 import db as dbmod  # noqa: E402
 
@@ -486,6 +487,7 @@ def _job_for(kind, lid):
 
 def _lookup(out, kind, lid, name, artist, mbid, album):
     STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
+    activity.begin("musicbrainz", kind, lid, name, artist)
     used, data = fetch(kind, name, artist, mbid or None, album)
     if data is None and out.execute("SELECT 1 FROM mb_raw WHERE kind = ? AND local_id = ? AND status = 'ok'",
                                     (kind, lid)).fetchone():
@@ -495,6 +497,7 @@ def _lookup(out, kind, lid, name, artist, mbid, album):
     else:
         store(out, kind, lid, used, data)
     STATE["processed"] += 1
+    activity.end("musicbrainz", data is not None)
 
 
 _MBID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -623,12 +626,14 @@ def worker():
             STATE["last_error"] = f"{type(e).__name__}: {e}"
             time.sleep(5)
     STATE.update(running=False, current=None)
+    activity.idle("musicbrainz")
     while True:  # harvest finished: keep serving refresh requests
         with _prio_cv:
             while not _prio and not _bulk and not _adhoc:
                 _prio_cv.wait()
         _drain(out, done)
         STATE["current"] = None
+        activity.idle("musicbrainz")
 
 
 def start():
@@ -666,6 +671,7 @@ def status():
     return {"kinds": kinds, "done": done, "total": total, "running": STATE["running"], "current": STATE["current"],
             "last_error": STATE["last_error"], "requests": STATE["requests"], "busy_responses": STATE.get("busy", 0), "max_requests_in_1s": STATE["max_per_sec"],
             "tracks_with_length": ln[0], "enabled": bool(CONTACT), "queued": len(_prio) + len(_bulk),
+            "waiting": STATE["backoff_until"] > time.time(),
             "eta_hours": _eta(total - done),
             "min_interval_s": MIN_INTERVAL}
 
