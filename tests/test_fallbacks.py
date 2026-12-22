@@ -125,12 +125,13 @@ class DeezerMatching(unittest.TestCase):
 class DeezerStore(Base):
     def setUp(self):
         super().setUp()
-        self.saved_dz = db.DZ_DB
-        db.DZ_DB = self.tmp / "deezer.db"
+        self.saved_dbs = db.DZ_DB, db.MB_DB, mb.MB_DB
+        db.DZ_DB, db.MB_DB, mb.MB_DB = self.tmp / "deezer.db", self.tmp / "mb.db", self.tmp / "mb.db"
+        mb.init_db()
         deezer.init_db()
 
     def tearDown(self):
-        db.DZ_DB = self.saved_dz
+        db.DZ_DB, db.MB_DB, mb.MB_DB = self.saved_dbs
         super().tearDown()
 
     def test_album_answer_feeds_about_and_track_lengths(self):
