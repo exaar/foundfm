@@ -178,17 +178,18 @@ class Base(unittest.TestCase):
 
     def _setup_paths(self):
         admin._dup_cache.clear()
-        self.saved = (db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB)
+        self.saved = (db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB, db.DZ_DB)
         db.DATA, db.DB_PATH, db.IDS_DB = self.tmp, self.tmp / "lib.db", self.tmp / "ids.db"
         db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB = (self.tmp / "spotify.db", self.tmp / "mb.db", self.tmp / "mb.db",
                                                           self.tmp / "ext.db")
+        db.DZ_DB = self.tmp / "deezer.db"   # never the real Deezer answers
         mb.init_db()
         ext.init_db()
         admin._comp_cache.clear()
         admin._mb_idx_cache.clear()
 
     def tearDown(self):
-        db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB = self.saved
+        db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB, db.DZ_DB = self.saved
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def build(self, ops=()):

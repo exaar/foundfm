@@ -270,10 +270,9 @@ def _target(kind, mtype, d):
         return {"name": d.get("name") or "", "mbid": d["id"], "artist": None, "credit": d.get("disambiguation") or ""}
     credit = d.get("artist-credit")
     if kind == "album" and mtype == "release-group":
-        rels = [r for r in d.get("releases") or [] if r.get("status") == "Official"] or d.get("releases") or []
-        if not rels:
+        mbid = mb.first_release(d)
+        if not mbid:
             raise Bad("That release group has no releases")
-        mbid = sorted(rels, key=lambda r: r.get("date") or "9999")[0]["id"]
     else:
         mbid = d["id"]
     return {"name": d.get("title") or "", "mbid": mbid, "artist": _primary(credit), "credit": _credit_text(credit)}
@@ -352,25 +351,48 @@ def _relink_op(c, r):
             f"Replace track “{e['name']}” ({e['artist']}) with “{t['name']}” by {t['artist']['name']} (MusicBrainz)")
 
 
-def relink_targets(c, ops):
-    """After the rebuild: the library entities the relink ops produced, [{kind, id}] (the replaced one first)."""
+def relink_answers(requests):
+    """The MusicBrainz answers the relink requests were made from, {(kind, mbid): data}: nothing to look up twice."""
+    out = {}
+    for r in requests:
+        if r.get("type") == "relink":
+            st = _answer(r.get("key"))
+            d = st.get("release") if r["key"].startswith("release-group:") else st["data"]
+            if d:
+                out[(r["kind"], d["id"])] = d
+    return out
+
+
+def _relinked(ops):
+    """[(kind, table, mbid)] the relink ops point at, the replaced entity first."""
     out = []
     for typ, p, _ in ops:
         if typ == "relink_track":
-            want = [("track", "tracks", p["to"]["track"]["mbid"]), ("artist", "artists", p["to"]["artist"]["mbid"])]
+            out += [("track", "tracks", p["to"]["track"]["mbid"]), ("artist", "artists", p["to"]["artist"]["mbid"])]
             if p["to"].get("album"):
-                want.append(("album", "albums", p["to"]["album"]["mbid"]))
+                out.append(("album", "albums", p["to"]["album"]["mbid"]))
         elif typ == "relink_album":
-            want = [("album", "albums", p["to"]["mbid"])]
+            out.append(("album", "albums", p["to"]["mbid"]))
         elif typ == "relink_artist":
-            want = [("artist", "artists", p["to"]["mbid"])]
-        else:
-            continue
-        for kind, table, mbid in want:
-            r = c.execute(f"SELECT id FROM {table} WHERE mbid = ?", (mbid,)).fetchone()
-            if r:
-                out.append({"kind": kind, "id": r[0]})
+            out.append(("artist", "artists", p["to"]["mbid"]))
     return out
+
+
+def relink_targets(c, ops):
+    """After the rebuild: the library entities the relink ops produced, [{kind, id, mbid}] (the replaced one first)."""
+    out = []
+    for kind, table, mbid in _relinked(ops):
+        r = c.execute(f"SELECT id FROM {table} WHERE mbid = ?", (mbid,)).fetchone()
+        if r:
+            out.append({"kind": kind, "id": r[0], "mbid": mbid})
+    return out
+
+
+def relink_leftovers(c, ops):
+    """After relink ops were undone: entities that still hold the data of the page they pointed at, [(kind, id)]."""
+    return [(kind, r[0]) for kind, table, mbid in _relinked(ops) for r in c.execute(
+        f"SELECT e.id FROM {table} e JOIN mb.mb_raw r ON r.kind = ? AND r.local_id = e.id "
+        "WHERE r.mbid = ? AND e.mbid IS NOT ?", (kind, mbid, mbid)).fetchall()]
 
 
 # ---------------------------------------------------------------- queues: tracks without album

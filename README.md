@@ -105,6 +105,8 @@ Next to the edit buttons, small labels show which data FoundFM already has for t
 artists and albums they form the *About* chain **MusicBrainz › Discogs › Deezer** plus the image, for tracks
 **MusicBrainz › Deezer › iTunes** plus the cover: the sources the page shows are outlined in green, and a line below
 names them. ✓ found, ✗ looked up and nothing found, … not looked up yet, – off; hover for the date and what was found.
+Click a label to correct its source by hand: **MusicBrainz** replaces the entry from a pasted link (below), **Discogs**
+and **Deezer** let you choose the right page (see [Discogs](#discogs-optional) and [Deezer](#deezer-fallback)).
 **Refresh data** asks every source again: MusicBrainz first, the others after its answer (it may link their pages), or
 all at once when MusicBrainz has nothing. Each request is the next job of its
 source's queue (so the MusicBrainz limit of one request a second holds; expect anything from a few seconds to a
@@ -140,8 +142,8 @@ The extra pages:
     right page in place; a renamed entry is looked up again.
 - **History**: every edit by day, with search, **Undo** / **Redo**. Changes applied together are one entry.
 
-**Replace from MusicBrainz…** fixes an entry that is simply the wrong artist or title: paste the link of the right
-MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keeping every scrobble.
+**Replacing from MusicBrainz** (click the MusicBrainz label) fixes an entry that is simply the wrong artist or title: paste
+the link of the right MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keeping every scrobble.
 
 - *Track*: paste a **recording** page. The track takes MusicBrainz's title and its first credited artist (the one in
   your library when you have that artist, also under another spelling or script), and you pick
@@ -155,7 +157,8 @@ MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keep
 - *Artist*: paste an **artist** page. The artist takes MusicBrainz's name and id, and merges into the one already in
   your library if there is one.
 
-A preview shows what will change before anything is saved. It is one undoable step like any other edit.
+A preview shows what will change before anything is saved, and the answer it shows is the data the entry gets: MusicBrainz
+is not asked about it a second time. It is one undoable step like any other edit.
 
 **Deleting whole tracks.** In edit mode a click on a row of the Tracks page marks that track (the cover opens it), and
 so does a click on a row of an album's tracklist or an artist's top tracks (the name opens it). Mark any number of
@@ -163,6 +166,7 @@ tracks, on one page or across pages, then press **Delete…** in the bar at the 
 with its total scrobble count (all years, not the period shown) and one rebuild removes them all, undoable in one
 click. A track page has **Delete track…** for a single one. The delete covers the plays the track has now; if you play
 it again later (Spotify), those plays are new scrobbles and show up as usual. Undo brings the deleted ones back.
+After a delete from the track's own page you land on its artist, or on the overview if that was the artist's last track.
 
 Operations: merge (artist, album, track), rename, set / clear album, replace from MusicBrainz, delete scrobble(s) or
 whole tracks, change or reset an artist / album image (upload, drag and drop, or a link). Merging tracks carries the
@@ -311,7 +315,7 @@ items first, and is resumable.
   with that title, an official ordinary album / EP / single with the most tracks. Either way, if tracks you scrobbled
   from that album are missing from the release, FoundFM looks through the other releases of the same release group
   and switches to the one that has most of them (two more requests, only for such albums). A release you chose with
-  **Replace from MusicBrainz…** is kept as it is.
+  the MusicBrainz label in edit mode is kept as it is.
 
 ## Album suggestions from Deezer and iTunes
 
@@ -392,12 +396,22 @@ none. An artist MusicBrainz links to a Deezer page is taken from that page (the 
 artist name must match exactly (Deezer's artist search, else the artists of a track search); an album is
 looked for in that artist's Deezer discography, then in an album search, and its title must match apart from edition
 tags (a "Vol. 1" that only one side has is ignored); a track needs the same artist and title, and remixes and live
-versions count as other tracks. **Refresh data** asks again. `FOUNDFM_NO_DEEZER=1` switches the
+versions count as other tracks. **Refresh data** asks again.
+
+Several artists can share a name. When another one of that name recorded one of your most played tracks and has more of your
+titles than the page in use, the Deezer label shows an orange **?**. Nothing changes by itself: click it to compare, the
+suggested page is on top; **Use this page** on the present one settles it too.
+
+A namesake was taken? Click the Deezer label in edit mode: it lists the pages with that name, for artists with their number
+of releases and fans, the first titles and how many of them are in your library; whoever recorded your most played track
+comes first. You can also type another spelling or paste a Deezer link (from the address bar or the app's Share button).
+The chosen page is used from then on, its picture included, and an artist's albums are looked for on it. **Match
+automatically** undoes the choice. `FOUNDFM_NO_DEEZER=1` switches the
 fallback off (test instances).
 
 ## Artwork
 
-Artist pictures come from Deezer. Album covers come from the Cover Art Archive by exact MusicBrainz id when one is
+Artist pictures come from Deezer: from the page you chose or MusicBrainz links, else the one found by name. Album covers come from the Cover Art Archive by exact MusicBrainz id when one is
 known (the release MusicBrainz data is about first, then the id from the export), otherwise from Deezer, matched the
 same way as the [Deezer fallback](#deezer-fallback). Images are fetched lazily, cached in `data/img/`, and anything not found shows a
 coloured placeholder. Custom images you set in edit mode win over both.
@@ -466,7 +480,7 @@ Ids stay stable and your edits are replayed; check **History** for edits that no
 | `data/ext.db` | Deezer / iTunes answers; rebuildable, but at one track every few seconds it takes hours |
 | `data/mb.db` | MusicBrainz answers; rebuildable, but that takes days at one request per second |
 | `data/discogs.db` | Discogs answers and the Discogs links you set; the links cannot be rebuilt |
-| `data/deezer.db` | Deezer fallback answers; rebuildable in under an hour |
+| `data/deezer.db` | Deezer answers and the Deezer pages you chose; the choices cannot be rebuilt |
 | `data/playlists.db` | your playlist builders, the ids of the Spotify playlists FoundFM created, and which artists it showed when |
 | `data/img/custom/` | images you set in edit mode |
 | `data/config.json`, `data/spotify.token.json` | settings and the Spotify login (or just connect again) |

@@ -291,6 +291,7 @@ body:not(.admin) .admin-only { display: none !important; }
 .mk.spin, .mk.num { position: relative; top: 1px; }
 .src-p.ok { color: var(--text); }
 .src-p.ok b { color: #5fb37a; }
+.src-p b.mk.better { color: var(--accent); }
 .src-p.q { color: var(--accent); border-color: var(--accent); }
 .adm-bar .srcs > button, .srcs > button { height: 26px; padding: 0 12px 2px; border-radius: 99px; font-size: 12.5px; line-height: 18px; }
 .srcs button:disabled { opacity: .55; cursor: default; }

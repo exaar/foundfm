@@ -28,7 +28,10 @@ let answers = new Map();
 const forget = () => { answers = new Map(); };
 async function fetchJson(url, path) {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  if (!r.ok) {
+    const why = r.status === 400 && (await r.json().catch(() => ({}))).error;   // the server says what is wrong with the request
+    throw Object.assign(new Error(why || `${path}: HTTP ${r.status}`), { status: r.status });
+  }
   return r.json();
 }
 function api(path, params, { fresh = false } = {}) {
@@ -655,6 +658,8 @@ async function pEntity(kind, id, token) {
     <div title="${esc(dur(e.listened)[1])}"><b class="num" id="listened">${esc(dur(e.listened)[0])}</b><span>Time listened</span></div>
     <div><b>${fdate(e.first_ts)}</b><span>First scrobble</span></div><div><b>${fdate(e.last_ts)}</b><span>Latest scrobble</span></div></div>`;
   if (e.discogs_updating || e.deezer_updating) pollSources(kind, id, token, e);
+  PARENT.set(`/artist/${e.artist_id ?? id}`, '#/');
+  if (kind !== 'artist') PARENT.set(`/${kind}/${id}`, `#/artist/${e.artist_id}`);
   const edit = window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : '';
   HIST = tl.items;
   const top = entityTop(kind, e, by, facts, edit);
@@ -796,6 +801,7 @@ document.addEventListener('change', e => {
 /* ---------------------------------------------------------------- router */
 const app = $('#app');
 let tokenNow = 0, keepState = false;
+const PARENT = new Map();   // entity pages seen so far -> where to go once an edit has removed the entry: its artist, else the overview
 // render the current page again where it is: same scroll position, list page and filter
 function rerender() { keepScroll = keepState = true; return route(); }
 async function route() {
@@ -832,7 +838,11 @@ async function route() {
     if (!keepScroll) scrollTo({ top: 0 });
     keepScroll = false;
   } catch (err) {
-    if (token === tokenNow) app.innerHTML = `<div class="err">Something broke: ${esc(err.message)}</div>`;
+    if (token !== tokenNow) return;
+    const up = err.status === 404 && PARENT.get(path);
+    keepScroll = false;
+    if (up) return location.replace(up);   // replace: Back does not return to the removed page
+    app.innerHTML = `<div class="err">Something broke: ${esc(err.message)}</div>`;
   }
 }
 const SING_INV = { artist: 'artists', album: 'albums', track: 'tracks' };

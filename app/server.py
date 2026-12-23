@@ -486,18 +486,19 @@ def _fetch_image(kind, eid, force=False):
     if kind == "artist":
         a = c.execute("SELECT name FROM artists WHERE id = ?", (eid,)).fetchone()
     else:
-        a = c.execute("SELECT al.name, ar.name artist FROM albums al JOIN artists ar ON ar.id = al.artist_id "
+        a = c.execute("SELECT al.name, ar.name artist, ar.id artist_id FROM albums al JOIN artists ar ON ar.id = al.artist_id "
                       "WHERE al.id = ?", (eid,)).fetchone()
     c.close()
-    url = None
+    url, pin = None, deezer.pinned(kind, eid)
     if a and kind == "artist":
-        it = deezer.find_artist(a["name"]) or {}
+        it = deezer.artist_page(a["name"], deezer.pages(eid)) or {}
         if it.get("id") and not it.get("picture_big"):   # artists found through a track search carry no picture
             it = deezer._get(f"/artist/{int(it['id'])}") or {}
         if "/images/artist//" not in (it.get("picture_big") or "/images/artist//"):
             url = it["picture_big"]
     elif a:
-        url = (deezer.find_album(a["name"], a["artist"]) or {}).get("cover_big")
+        it = deezer._get(f"/album/{pin}") if pin else deezer.find_album(a["name"], a["artist"], deezer.pages(a["artist_id"]))
+        url = (it or {}).get("cover_big")
     body = None
     if url:
         req = urllib.request.Request(url, headers=UA)
@@ -506,7 +507,10 @@ def _fetch_image(kind, eid, force=False):
     if body and not is_placeholder(body):
         path.write_bytes(body)
         miss.unlink(missing_ok=True)
-    elif not path.exists():   # nothing found, or only the service's grey "no picture" silhouette
+    elif pin or not path.exists():   # nothing found, or only the service's grey "no picture" silhouette
+        if path.exists():   # it was of the page matched before this one was chosen
+            (IMG_DIR / ".replaced").mkdir(exist_ok=True)
+            path.replace(IMG_DIR / ".replaced" / path.name)
         miss.write_bytes(",".join(tried).encode())
 
 
@@ -552,13 +556,15 @@ def sources(kind, eid):
         d, z = discogs.entry(kind, eid), deezer.entry(kind, eid)
         dg_status = "off" if discogs.off() else d["status"]
         dz_shown = bool(deezer.info(kind, eid))
+        tip = deezer.hint(eid) if kind == "artist" and not deezer.off() else None
         out[0].update(chain=True, shown=e["status"] == "ok")
         out.append({"key": "discogs", "label": "Discogs", "status": dg_status, "chain": True,
                     "shown": dg_status == "ok", "when": _when(d.get("checked_at")), "queued": discogs.queued(kind, eid),
                     "detail": "linked by you" if d.get("pinned") else d.get("url")})
         out.append({"key": "deezer", "label": "Deezer", "chain": True, "shown": dz_shown,
                     "status": "off" if deezer.off() and not dz_shown else z["status"],
-                    "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid), "detail": z.get("url")})
+                    "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid), "better": tip and tip["track"],
+                    "detail": "linked by you" if z["pinned"] else z.get("url")})
         out.append(out.pop(1))   # the image after the chain
     else:
         # the cover a track shows is the one of its top album (the artist's image when that has none): it is part of
@@ -572,7 +578,8 @@ def sources(kind, eid):
         out[0].update(chain=True, shown=e["status"] == "ok")
         out[1:1] = [{"key": "deezer", "label": "Deezer", "chain": True, "shown": dz_shown,
                      "status": "off" if deezer.off() and not dz_shown else z["status"],
-                     "when": _when(z.get("checked_at")), "detail": z.get("url"), "queued": deezer.queued(kind, eid)},
+                     "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid),
+                     "detail": "linked by you" if z["pinned"] else z.get("url")},
                     {"key": "itunes", "label": "iTunes", "chain": True, "shown": x["status"] == "ok",
                      "status": x["status"] if not ext.off() or x["status"] != "missing" else "off",
                      "when": _when(x.get("checked_at")), "detail": x.get("album"), "queued": ext.queued(eid)}]
@@ -582,6 +589,15 @@ def sources(kind, eid):
 def _kind(k):
     if k not in ("artist", "album", "track"):
         raise admin.Bad("kind must be artist, album or track")
+    return k
+
+
+PAGE_SITES = {"discogs": discogs, "deezer": deezer}   # their pages can be chosen by hand
+
+
+def _site_kind(site, k):
+    if k not in site.KINDS:
+        raise admin.Bad(f"kind must be {' or '.join(site.KINDS)}")
     return k
 
 
@@ -613,6 +629,22 @@ def _ask_fallbacks(kind, eid):
     if kind in discogs.KINDS and not discogs.off():
         discogs.request(kind, eid)
     deezer.request(kind, eid)
+
+
+def _fill_relinked(targets, answers):
+    """Data for the entries Replace from MusicBrainz produced. The answer the user has just confirmed is stored as it is;
+    MusicBrainz is asked only about the entries that came along (a track's new artist and album)."""
+    for t in targets:
+        kind, eid, answer = t["kind"], t["id"], answers.get((t["kind"], t["mbid"]))
+        e = mb.entry(kind, eid)
+        if answer:
+            mb.adopt(kind, eid, answer)
+            refresh_image(kind, eid)
+            if kind == "track" and not ext.off():
+                ext.request(eid)
+            _ask_fallbacks(kind, eid)
+        elif e["status"] != "ok" or e["mbid"] != t["mbid"]:
+            refresh(kind, eid)
 
 
 def _after_mb(kind, eid):
@@ -762,13 +794,12 @@ class Handler(BaseHTTPRequestHandler):
                 res = admin.cleanup_counts(c)
             elif p == "/api/admin/compilations":
                 res = admin.compilations(c, flat)
-            elif p in ("/api/admin/discogs-candidates", "/api/admin/discogs-candidate"):
-                if flat.get("kind", "artist") not in discogs.KINDS:
-                    raise admin.Bad("kind must be artist or album")
+            elif m := re.fullmatch(r"/api/admin/(discogs|deezer)-candidate(s?)", p):
+                site = PAGE_SITES[m[1]]
                 try:
-                    res = (discogs.candidates(flat["kind"], int(flat["id"]), flat.get("q")) if p.endswith("s")
-                           else discogs.candidate(int(flat["id"]), int(flat["dgid"])))
-                except (ValueError, OSError, discogs.Refused) as e:
+                    res = (site.candidates(_site_kind(site, flat.get("kind")), int(flat["id"]), flat.get("q")) if m[2]
+                           else site.candidate(int(flat["id"]), int(flat["page"])))
+                except (ValueError, OSError, RuntimeError, discogs.Refused) as e:
                     raise admin.Bad(str(e))
             elif p == "/api/admin/singles":
                 res = admin.singles(c, flat)
@@ -826,6 +857,7 @@ class Handler(BaseHTTPRequestHandler):
                 c = conn()
                 try:
                     ops = admin.to_ops(c, body.get("ops", []))
+                    answers = admin.relink_answers(body.get("ops", []))
                 finally:
                     c.close()
                 ids = edits.add(ops)
@@ -836,9 +868,7 @@ class Handler(BaseHTTPRequestHandler):
                     targets = admin.relink_targets(c, ops)
                 finally:
                     c.close()
-                for t in targets:   # what MusicBrainz knows about the new entries (about, genres, lengths, cover)
-                    if mb.entry(t["kind"], t["id"])["status"] != "ok":
-                        refresh(t["kind"], t["id"])
+                _fill_relinked(targets, answers)
                 for r in body.get("ops", []):   # a fixed name may be one MusicBrainz knows
                     if r.get("type") == "rename" and mb.entry(r["kind"], int(r["id"]))["status"] != "ok":
                         refresh(r["kind"], int(r["id"]))
@@ -846,20 +876,31 @@ class Handler(BaseHTTPRequestHandler):
                                        "go": targets[0] if targets else None})
             if p == "/api/admin/mb-lookup":
                 return self.send_json({"key": admin.mb_lookup(_kind(body.get("kind")), body.get("url"))})
-            if p == "/api/admin/discogs-link":
-                kind = body.get("kind")
-                if kind not in discogs.KINDS:
-                    raise admin.Bad("kind must be artist or album")
+            if m := re.fullmatch(r"/api/admin/(discogs|deezer)-link", p):
+                site, eid = PAGE_SITES[m[1]], int(body["id"])
+                kind = _site_kind(site, body.get("kind"))
                 try:
-                    discogs.link(kind, int(body["id"]), body.get("url"))
+                    site.link(kind, eid, body.get("url"))
                 except ValueError as e:
                     raise admin.Bad(str(e))
-                return self.send_json(sources(kind, int(body["id"])))
+                if site is deezer:
+                    refresh_image(kind, eid)   # the picture comes from the same page
+                return self.send_json(sources(kind, eid))
             if p == "/api/admin/undo":
                 ids = [int(i) for i in body.get("ids") or [body["id"]]]
                 if not edits.set_undone(ids, bool(body.get("undone", True))):
                     return self.send_json({"error": "operation not found"}, 404)
-                stats = edits.rebuild()
+                stats, ops = edits.rebuild(), edits.get(ids)
+                c = conn()
+                try:
+                    if body.get("undone", True):
+                        for kind, eid in admin.relink_leftovers(c, ops):
+                            mb.drop(kind, eid)
+                            refresh(kind, eid)
+                    else:
+                        _fill_relinked(admin.relink_targets(c, ops), {})
+                finally:
+                    c.close()
                 return self.send_json({"ok": True, "status": stats["op_status"].get(ids[0]), "seconds": stats["seconds"]})
             if p == "/api/admin/dismiss":
                 edits.dismiss(body["kind"], body["gkey"], bool(body.get("back")))
@@ -956,6 +997,7 @@ def main():
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     purge_placeholders()
     mb.init_db()
+    deezer.init_db()
     edits.token()
     if os.environ.get("FOUNDFM_NO_MB"):  # a test instance must never add a second MusicBrainz caller
         pass

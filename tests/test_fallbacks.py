@@ -75,6 +75,13 @@ class ReleaseChoice(unittest.TestCase):
         used, calls = self.run_fuller(short, {mb.title_key("Two")}, [short, release("full", ["One", "Two"])], pinned=True)
         self.assertEqual((used, calls), ("short", []))
 
+    def test_hand_picked_recording_is_kept_when_it_is_not_on_the_scrobbled_album(self):
+        def fake_get(path, params):
+            return {"id": path.split("/")[1], "releases": [{"title": "Other" if path.endswith("chosen") else "Disc"}]}
+        for pinned, want in ((True, "chosen"), (False, "found")):
+            with mock.patch.object(mb, "_get", fake_get), mock.patch.object(mb, "_search", lambda *a: "found"),                     mock.patch.object(mb, "_pinned", lambda m: pinned):
+                self.assertEqual(mb.fetch("track", "Song", "Band", "chosen", "Disc")[0], want)
+
     def test_search_prefers_the_official_album_with_the_most_tracks(self):
         hits = [{"id": "boot", "title": "Disc", "status": "Bootleg", "track-count": 20,
                  "release-group": {"primary-type": "Album"}},
@@ -276,6 +283,128 @@ class DeezerStore(Base):
             self.assertEqual(deezer.find_track("Song", "Band", "Disc")["id"], 4)
             self.assertEqual(deezer.find_track("Song", "Band", "Disc", [8])["id"], 5)
             self.assertIsNone(deezer.find_track("Song (Other Remix)", "Band"))
+
+    def deezer_lookup(self, kind, lid, answers):
+        asked = []
+
+        def get(path, params=None):
+            asked.append(path)
+            return answers.get(path)
+        out = sqlite3.connect(db.DZ_DB)
+        with mock.patch.object(deezer, "_get", get):
+            deezer.lookup(out, kind, lid)
+        out.close()
+        return asked
+
+    def test_a_page_chosen_by_hand_wins_until_it_is_taken_back(self):
+        self.build()
+        arid = self.q("SELECT id FROM artists WHERE key = 'skillet'")[0][0]
+        link = {"type": "streaming", "url": {"resource": "https://www.deezer.com/artist/8"}}
+        self.store_mb("artist", arid, {"name": "Main Band", "relations": [link]})
+        answers = {"/artist/8": {"id": 8, "name": "Linked", "nb_album": 1}, "/artist/8/albums": {"data": []},
+                   "/artist/9": {"id": 9, "name": "Chosen", "nb_album": 2}, "/artist/9/albums": {"data": []}}
+        deezer.link("artist", arid, "https://www.deezer.com/en/artist/9?utm_source=x")
+        self.assertEqual((list(deezer._prio), deezer.entry("artist", arid)["status"]), ([("artist", arid)], "missing"))
+        self.assertEqual(self.deezer_lookup("artist", arid, answers), ["/artist/9", "/artist/9/albums"])
+        self.assertEqual(deezer.info("artist", arid)["name"], "Chosen")      # not hidden as a namesake
+        src = {s["key"]: s for s in server.sources("artist", arid)["sources"]}
+        self.assertEqual((src["deezer"]["shown"], src["deezer"]["detail"]), (True, "linked by you"))
+        al = self.q("SELECT id FROM albums WHERE key = 'awake'")[0][0]
+        self.assertEqual(deezer._job_for("album", al)[2], [9])               # its albums are looked for on that page
+        deezer.link("artist", arid, "")
+        self.deezer_lookup("artist", arid, answers)
+        self.assertEqual((deezer.info("artist", arid)["name"], deezer.entry("artist", arid)["pinned"]), ("Linked", False))
+
+    def test_a_chosen_track_page_replaces_its_length(self):
+        self.build()
+        tid = self.q("SELECT id FROM tracks WHERE key = 'hero'")[0][0]
+        out = sqlite3.connect(db.DZ_DB)
+        deezer.store(out, "track", tid, 1, {"title": "Hero", "length": 1000})
+        out.close()
+        deezer.link("track", tid, "https://www.deezer.com/track/2")
+        self.assertEqual(self.deezer_lookup("track", tid, {"/track/2": {"id": 2, "title": "Hero", "duration": 7}}), ["/track/2"])
+        c = db.connect()
+        self.assertEqual([r[0] for r in c.execute("SELECT length_ms FROM dz.track_len WHERE track_id = ?", (tid,))], [7000])
+        c.close()
+
+    def test_links_must_be_deezer_pages_of_that_kind(self):
+        self.assertEqual(deezer.parse_url("album", "deezer.com/pt-br/album/5"), 5)
+        for bad in ("https://www.deezer.com/track/5", "https://example.com/album/5", "hello"):
+            with self.assertRaises(ValueError):
+                deezer.parse_url("album", bad)
+
+    def test_pages_to_choose_from(self):
+        self.build()
+        arid = self.q("SELECT id FROM artists WHERE key = 'skillet'")[0][0]
+        answers = {"/search": {"data": [{"id": 1, "title": "Hero", "artist": {"id": 7, "name": "Skillet"}},
+                                        {"id": 2, "title": "Hero", "artist": {"id": 5, "name": "Other"}}]},
+                   "/search/artist": {"data": [{"id": 4, "name": "Skillet Tribute"}, {"id": 6, "name": "Skillet"}, {"id": 7, "name": "Skillet"}]},
+                   "/artist/9": {"id": 9, "name": "Another Name"},
+                   "/artist/7": {"id": 7, "nb_album": 2, "nb_fan": 1500},
+                   "/artist/7/albums": {"data": [{"title": "Awake (Deluxe Edition)"}, {"title": "Unknown Here"}]},
+                   "/artist/7/top": {"data": [{"title": "Hero"}]}}
+        with mock.patch.object(deezer, "_get", lambda path, params=None: answers.get(path)):
+            d = deezer.candidates("artist", arid)
+            self.assertEqual([(i["id"], i["same"]) for i in d["items"]], [(7, True), (6, True), (4, False)])   # who recorded the top track first
+            self.assertEqual((d["current"], d["pinned"]), (None, False))
+            d = deezer.candidates("artist", arid, "https://www.deezer.com/artist/9")
+            self.assertEqual([(i["url"], i["name"]) for i in d["items"]], [("https://www.deezer.com/artist/9", "Another Name")])
+            with mock.patch.object(deezer, "_unshare", lambda u: "https://www.deezer.com/en/artist/9?x=1"):
+                self.assertEqual(deezer.candidates("artist", arid, "https://link.deezer.com/s/abc")["items"][0]["id"], 9)
+            with self.assertRaises(ValueError):
+                deezer.candidates("artist", arid, "https://www.deezer.com/artist/404")
+            c = deezer.candidate(arid, 7)
+        self.assertEqual((c["note"], sorted(c["mine"])), ("2 releases · 1,500 fans · Awake (Deluxe Edition), Unknown Here", ["Awake", "Hero"]))
+
+    def test_a_namesake_with_more_of_the_library_is_suggested_not_taken(self):
+        self.build()
+        arid = self.q("SELECT id FROM artists WHERE key = 'skillet'")[0][0]
+        hit = {"title": "Hero", "artist": {"id": 7, "name": "Skillet"}}
+        found = {"data": [hit]}
+        answers = {"/search": found, "/search/artist": {"data": [{"id": 6, "name": "Skillet"}]},
+                   "/artist/6": {"id": 6, "name": "Skillet"}, "/artist/6/albums": {"data": []}, "/artist/6/top": {"data": []},
+                   "/artist/7": {"id": 7, "name": "Skillet"}, "/artist/7/albums": {"data": []}, "/artist/7/top": {"data": [hit]}}
+
+        def pill():
+            return {s["key"]: s for s in server.sources("artist", arid)["sources"]}["deezer"]
+        with mock.patch.object(mb, "_top_tracks", lambda name, n: ["Hero"]):
+            self.deezer_lookup("artist", arid, answers)
+            self.assertEqual((deezer.entry("artist", arid)["id"], pill()["better"], deezer._unjudged()), (6, "Hero", []))
+            with mock.patch.object(deezer, "_get", lambda path, params=None: answers.get(path)):
+                items = deezer.candidates("artist", arid)["items"]
+            self.assertEqual([(i["id"], i["tip"]) for i in items], [(7, "Hero"), (6, None)])
+            for linked, better in (([6], None), ([6, 7], "Hero")):      # several links: the one with most fans may be wrong
+                rel = [{"type": "streaming", "url": {"resource": f"https://www.deezer.com/artist/{i}"}} for i in linked]
+                self.store_mb("artist", arid, {"name": "Skillet", "relations": rel})
+                self.deezer_lookup("artist", arid, answers)
+                self.assertEqual((deezer.entry("artist", arid)["id"], pill()["better"]), (6, better))
+            self.store_mb("artist", arid, None)
+            deezer.link("artist", arid, "https://www.deezer.com/artist/6")     # keeping the present page settles it
+            self.deezer_lookup("artist", arid, answers)
+            self.assertIsNone(pill()["better"])
+            deezer.link("artist", arid, "")
+            found["data"] = [hit, {"title": "Hero", "artist": {"id": 6, "name": "Skillet"}}]   # the present page has the track too
+            self.deezer_lookup("artist", arid, answers)
+            self.assertIsNone(pill()["better"])
+
+    def test_the_picture_comes_from_the_chosen_page(self):
+        self.build()
+        arid = self.q("SELECT id FROM artists WHERE key = 'skillet'")[0][0]
+        deezer.link("artist", arid, "https://www.deezer.com/artist/9")
+        img = self.tmp / "img"
+        img.mkdir()
+        (img / f"artist-{arid}.jpg").write_bytes(b"namesake")
+        asked = []
+
+        def get(path, params=None):
+            asked.append(path)
+            return {"id": 9, "picture_big": "https://x/images/artist//500.jpg"}      # Deezer has no picture of it
+        with mock.patch.object(server, "IMG_DIR", img), mock.patch.object(deezer, "_get", get), \
+                mock.patch.object(server, "conn", db.connect):
+            server._fetch_image("artist", arid, force=True)
+        self.assertEqual(asked, ["/artist/9"])
+        self.assertFalse((img / f"artist-{arid}.jpg").exists())
+        self.assertEqual((img / ".replaced" / f"artist-{arid}.jpg").read_bytes(), b"namesake")
 
     def test_nothing_found_keeps_an_earlier_answer(self):
         self.build()

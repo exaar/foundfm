@@ -259,11 +259,7 @@ def candidate(lid, dgid):
         return {"note": "", "mine": []}
     d = _artist_data(a)
     r = _get(f"/artists/{int(dgid)}/releases", {"per_page": 100}, PATIENCE) or {}
-    c = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
-    try:
-        ours = {mb.album_key(n): n for t in ("tracks", "albums") for n, in c.execute(f"SELECT name FROM {t} WHERE artist_id = ?", (lid,))}
-    finally:
-        c.close()
+    ours = mb.library_titles(lid)
     keys = dict.fromkeys(mb.album_key(x.get("title")) for x in r.get("releases") or [])
     n = (r.get("pagination") or {}).get("items") or len(keys)
     titles = dict.fromkeys(x["title"] for x in r.get("releases") or [] if x.get("title"))

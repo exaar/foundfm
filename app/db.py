@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS track_len (track_id INTEGER PRIMARY KEY, length_ms IN
 DZ_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dz_raw (kind TEXT NOT NULL, local_id INTEGER NOT NULL, dzid INTEGER, status TEXT NOT NULL,
     data TEXT, checked_at INTEGER NOT NULL, PRIMARY KEY (kind, local_id));
+CREATE TABLE IF NOT EXISTS dz_pin (kind TEXT NOT NULL, local_id INTEGER NOT NULL, dzid INTEGER NOT NULL,
+    set_at INTEGER NOT NULL, PRIMARY KEY (kind, local_id));
+CREATE TABLE IF NOT EXISTS dz_hint (artist_id INTEGER PRIMARY KEY, dzid INTEGER, better INTEGER, track TEXT,
+    checked_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS track_len (track_id INTEGER PRIMARY KEY, length_ms INTEGER NOT NULL, album_id INTEGER,
     checked_at INTEGER NOT NULL);
 """

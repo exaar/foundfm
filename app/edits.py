@@ -47,6 +47,14 @@ def add(ops):
     return ids
 
 
+def get(op_ids):
+    """The operations with these ids -> [(type, payload, label)]."""
+    c = _c()
+    rows = [c.execute("SELECT type, payload, label FROM ops WHERE id = ?", (i,)).fetchone() for i in op_ids]
+    c.close()
+    return [(r["type"], json.loads(r["payload"]), r["label"]) for r in rows if r]
+
+
 def active():
     c = _c()
     rows = []

@@ -104,7 +104,7 @@ Archive is tried with the release `mb_raw` is about first, then the album's MBID
 Reads are checked against the `Host` header (DNS-rebinding guard). Writes also need the `X-Admin-Token` header; the
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
-`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`, `discogs-link`; `GET discogs-candidates`, `discogs-candidate`, `no-album`, `compilations`,
+`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`, `discogs-link`, `deezer-link`; `GET discogs-candidates`, `discogs-candidate`, `deezer-candidates`, `deezer-candidate`, `no-album`, `compilations`,
 `singles`, `cleanup-counts`, `duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`, `track-totals`.
 
 `GET track-totals?ids=1,2,3` returns the scrobble count of every listed track (all time) for the bulk-delete
@@ -120,8 +120,11 @@ becomes, the album choices of a recording, whether an album page names another a
 already in the library). `POST ops {type: "relink", kind, id, key, album_mbid?, move_artist?}` turns the cached
 answer into a `relink_*` op (`admin._relink_op`), so the client never sends names. The credited artist is matched to a library
 one first (`_in_library`: MBID from the export, name, the MBID our lookup stored in `mb_raw`, credited name) and the op
-carries its `key`; a new artist gets its main name, or the credited one when they are in different scripts. After the rebuild the new entries
-are queued for a normal MusicBrainz refresh (about, genres, lengths, cover) and the response carries `go`, the new
+carries its `key`; a new artist gets its main name, or the credited one when they are in different scripts. The lookup asks for the full
+answer (`LOOKUP_INC` = `INC`; a release-group page brings its release along), so after the rebuild `server._fill_relinked`
+stores it as the entry's `mb_raw` row (`mb.adopt`) without a second request. Only the entries that came along (a track's artist
+and album) are queued for a normal MusicBrainz refresh, when they have no answer or one of another MBID. Undo drops the rows that still hold the
+page's data (`relink_leftovers`, `mb.drop`) and queues a refresh. The response carries `go`, the new
 entity the UI navigates to.
 
 `GET sources?kind=&id=` lists per source (`mb`, `discogs`, `deezer` and `img` for artists / albums, the first three with `chain: true`, `shown` for those About uses; `mb`, `deezer`, `itunes` (the chain) and `img` for tracks) a status
@@ -280,7 +283,7 @@ every 10 minutes), plus opened pages Deezer was never asked about (`on_view`) an
 starts, shared with the image worker; Deezer's quota error code 4 waits 5 s). `FOUNDFM_NO_DEEZER=1` turns the worker
 off; the image matcher still works.
 
-Matching: an artist MusicBrainz links to Deezer is fetched by that id (`linked`; the page with most fans if there are several), and `info` hides an answer with another
+Matching: a pinned entry is fetched by id, never searched. An artist MusicBrainz links to Deezer is fetched by that id (`linked`; the page with most fans if there are several), and `info` hides an answer with another
 id (a namesake found by name earlier). Otherwise `find_artist` takes an exact `name_key` match from `/search/artist`, else the artist of a `/search` track
 hit (the artist search misses some). `find_album` looks in that artist's `/artist/{id}/albums` first, then
 `/search/album` with plain words (the `artist:"…" album:"…"` syntax returns nothing for many artists); the title
@@ -291,7 +294,13 @@ ignored, other versions kept apart), preferring the artist's linked page, then t
 `data/deezer.db` (schema `db.DZ_SCHEMA`): `dz_raw(kind, local_id, dzid, status, data, checked_at)` with trimmed
 JSON (artist: link, release and fan counts, latest releases; album: link, date, label, type, genres, UPC, track
 count, length, tracklist; track: link, album, date, ISRC, length, BPM), and `track_len` filled from the album tracklist
-or the track. A lookup that finds nothing keeps an
+or the track. `dz_pin(kind, local_id, dzid)` holds the pages chosen in edit mode (`link`, `POST deezer-link {kind, id, url}`, an empty url
+removes the pin) from `candidates` / `candidate` (asked live, not stored; `turn` spaces them with the worker) or a pasted link
+(`parse_url`; `link.deezer.com` share links are followed first). `pages` = the pinned page of an artist, else the linked ones: its albums,
+tracks and picture use them (`server._fetch_image`). `dz_hint(artist_id, dzid, better, track)` is the verdict on an artist page
+matched by name (`check_namesake`, after each artist lookup and, for older rows, at the end of a worker pass, `_unjudged`): `better_page` looks for
+a page of the same name with one of the three most played tracks and compares both pages' library titles. It counts only while `dzid` is the
+stored page and the artist does not have exactly one known page (`hint`; MusicBrainz may link several, of which one may be a namesake's); `sources` sends it as `better`. A lookup that finds nothing keeps an
 earlier answer. `server.about` always returns what is stored, so nothing disappears when MusicBrainz finds the entry; `listened()` uses `dz.track_len` after MusicBrainz and Discogs.
 
 ## Spotify (`app/spotify.py`)
@@ -468,7 +477,8 @@ chart (`entityTop`; `drawHistory` redraws it with the width); below, three colum
 albums (with the scrobbles that have none) and the artist's top tracks with this one marked (`tlRow`). The Scrobbles page (`dayList`) has one block per day with the day's total from `/api/heatmap`.
 Settings (`pSettings`) and everything chosen on the pages (`saved`: views, tabs, chart style, playlist rule
 drafts, clean-up marks) live in the browser's localStorage, keys `ffm.*`; the place in a list is kept in sessionStorage for a
-reload. `body.noplay` hides every play button. `barChart` with `wave` draws a monotone cubic line (`waveShape`).
+reload. When an edit removes the entry whose page is open, `route` goes to its artist, or to the overview if the artist is gone
+too (`PARENT`, filled by the entity pages visited). `body.noplay` hides every play button. `barChart` with `wave` draws a monotone cubic line (`waveShape`).
 
 The overview (`pOverview`) uses the full width. `drawOverview()` runs after the page is in the DOM and whenever its width
 changes: it draws the chart (`barChart` with `fit`, real pixels) or the calendar (`calendar`, days from `calSpan`: the chosen year, else the last 52 weeks), and shows as many
@@ -478,8 +488,8 @@ Layout: list
 rows hide their extra columns (and the column heads) below 980 px, clean-up rows become two-line cards on a phone. The yearly chart fills years without scrobbles (`yearAxis`) and caps bar width.
 
 In edit mode the entity header (`entityBar`) has Rename, Merge into…, Set album… (tracks), Change image (artists,
-albums) and **Replace from MusicBrainz…** (`relinkDialog`: paste a link, wait while the lookup runs, check the preview,
-Replace), for artists and albums without a MusicBrainz match **Choose Discogs page…** (`discogsDialog`, always behind the Discogs label) when Discogs
-is on, and ends with the source labels from `GET /api/admin/sources` and the
+albums), for artists and albums without a MusicBrainz match **Choose Discogs page…** (also behind the Discogs label) when Discogs
+is on, and ends with the source labels from `GET /api/admin/sources`. A click on MusicBrainz opens `relinkDialog` (paste a link, wait while the
+lookup runs, check the preview, Replace), on Discogs or Deezer `pageDialog` (choose the page). Then comes the
 **Refresh data** button; while anything is queued the labels poll every 2 s and the page reloads (with a fresh image
 URL) once the refresh is stored.

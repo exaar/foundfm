@@ -226,6 +226,16 @@ def _top_tracks(artist, n):
     return [r[0] for r in rows]
 
 
+def library_titles(artist_id):
+    """album_key -> name of every track and album the library has of an artist."""
+    c = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    try:
+        return {album_key(n): n for t in ("tracks", "albums")
+                for n, in c.execute(f"SELECT name FROM {t} WHERE artist_id = ?", (artist_id,))}
+    finally:
+        c.close()
+
+
 def from_tracklist(release, name):
     """Recording MBID of the track called `name` on a release we already fetched, or None."""
     key = title_key(name)
@@ -365,7 +375,7 @@ def _fetch(kind, name, artist, mbid, album=None):
     if mbid:
         d = _get(f"{PATH[kind]}/{mbid}", inc)
         if d is not None:
-            if kind != "track" or not album or on_album(d, album):
+            if kind != "track" or not album or on_album(d, album) or _pinned(mbid):
                 return mbid, d
             # Last.fm's recording MBID is not on the scrobbled album: a search may find the right version
             found = _search(kind, name, artist, album)
@@ -502,8 +512,34 @@ def _lookup(out, kind, lid, name, artist, mbid, album):
 
 _MBID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _URL = re.compile(rf"musicbrainz\.org/(artist|release-group|release|recording)/({_MBID})", re.I)
-LOOKUP_INC = {"artist": "aliases", "release": "artist-credits release-groups",
-              "release-group": "artist-credits releases", "recording": "artist-credits releases release-groups"}
+# the full answer, so that Replace can store it without asking again (`adopt`)
+LOOKUP_INC = {"artist": INC["artist"], "release": INC["album"], "release-group": "artist-credits releases", "recording": INC["track"]}
+
+
+def first_release(group):
+    """The release a release-group page stands for: the earliest official one. -> MBID or None."""
+    rels = [r for r in group.get("releases") or [] if r.get("status") == "Official"] or group.get("releases") or []
+    return min(rels, key=lambda r: r.get("date") or "9999")["id"] if rels else None
+
+
+def adopt(kind, lid, data):
+    """Store the answer to a pasted link as the data of the entry it was chosen for."""
+    out = sqlite3.connect(MB_DB, timeout=10)
+    try:
+        store(out, kind, lid, data["id"], data)
+    finally:
+        out.close()
+
+
+def drop(kind, lid):
+    """Forget an entry's answer (the link it came from was undone)."""
+    out = sqlite3.connect(MB_DB, timeout=10)
+    try:
+        for t in ("mb_raw", "mb_genre"):
+            out.execute(f"DELETE FROM {t} WHERE kind = ? AND local_id = ?", (kind, lid))
+        out.commit()
+    finally:
+        out.close()
 
 
 def parse_url(text):
@@ -550,6 +586,8 @@ def _serve_adhoc():
         try:
             d = _get(f"{mtype}/{mbid}", {"inc": LOOKUP_INC[mtype]})
             res = {"status": "ok", "data": d} if d else {"status": "none"}
+            if d and mtype == "release-group" and first_release(d):
+                res["release"] = _get(f"release/{first_release(d)}", {"inc": LOOKUP_INC["release"]})
         except Exception as e:
             res = {"status": "error", "error": f"{type(e).__name__}: {e}"}
         with _prio_cv:

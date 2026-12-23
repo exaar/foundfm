@@ -5,12 +5,15 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import admin  # noqa: E402
 import db  # noqa: E402
+import deezer  # noqa: E402
 import mb  # noqa: E402
+import server  # noqa: E402
 from test_ops import Base  # noqa: E402
 
 A1 = "11111111-1111-4111-8111-111111111111"
@@ -126,6 +129,14 @@ class TestLookupQueue(unittest.TestCase):
         self.assertEqual(self.calls[0][0], f"recording/{T1}")
         mb.lookup("recording", T1)                          # a fresh answer is reused
         self.assertFalse(mb._adhoc)
+
+    def test_a_release_group_brings_its_release_along(self):
+        group = {"id": R2, "title": "Disc", "releases": [{"id": R1, "date": "2008", "status": "Official"}]}
+        mb._get = lambda path, params: group if path.startswith("release-group") else {"id": R1, "title": "Disc"}
+        key = mb.lookup("release-group", R2)
+        mb._serve_adhoc()
+        answers = admin.relink_answers([{"type": "relink", "kind": "album", "key": key}, {"type": "hide"}])
+        self.assertEqual(answers, {("album", R1): {"id": R1, "title": "Disc"}})
 
     def test_not_found_and_errors(self):
         mb._get = lambda path, params: None
@@ -312,6 +323,58 @@ class TestPreviewAndOp(Base):
         aid = self.c.execute("SELECT id FROM artists WHERE key = 'skillet'").fetchone()[0]
         key = self.answer("artist", {"id": A1, "name": "Someone Else"})
         self.assertIsNone(admin.relink_preview(self.c, "artist", aid, key)["merges_into"])
+
+
+class TestOneLookup(Base):
+    """The confirmed answer is stored as the entry's data; MusicBrainz is not asked about it again."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved = db.MB_DB, mb.MB_DB, db.DZ_DB, mb.STATE.get("enabled_worker")
+        db.MB_DB = mb.MB_DB = self.tmp / "mb.db"
+        db.DZ_DB = self.tmp / "deezer.db"
+        mb.init_db()
+        mb.STATE["enabled_worker"] = True
+        for name in ("refresh_image", "_ask_fallbacks"):
+            p = mock.patch.object(server, name)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(mb._prio.clear)
+        self.addCleanup(server._deferred.clear)
+        self.addCleanup(deezer._prio.clear)
+        mb._prio.clear()
+
+    def tearDown(self):
+        db.MB_DB, mb.MB_DB, db.DZ_DB, mb.STATE["enabled_worker"] = self.saved
+        super().tearDown()
+
+    def test_the_confirmed_answer_replaces_the_stored_one_and_undo_drops_it(self):
+        self.build()
+        aid = self.q("SELECT id FROM artists WHERE key = 'skillet'")[0][0]
+        mb.adopt("artist", aid, {"id": "old", "name": "Skillet"})
+        op = ("relink_artist", {"a": "skillet", "to": {"name": "Skillet", "mbid": A1}}, "")
+        self.build([self.op(1, op[0], **op[1])])
+        c = db.connect()
+        targets = admin.relink_targets(c, [op])
+        c.close()
+        server._fill_relinked(targets, {("artist", A1): {"id": A1, "name": "Skillet", "country": "XX"}})
+        self.assertEqual((mb.info("artist", aid)["country"], list(mb._prio)), ("XX", []))
+        self.build()
+        c = db.connect()
+        self.assertEqual(admin.relink_leftovers(c, [op]), [("artist", aid)])
+        c.close()
+        mb.drop("artist", aid)
+        self.assertEqual(mb.entry("artist", aid)["status"], "missing")
+
+    def test_only_the_entries_that_came_along_are_looked_up(self):
+        op = ("relink_track", {"a": "skillet", "t": "monster", "to": to_track()}, "")
+        self.build([self.op(1, op[0], **op[1])])
+        c = db.connect()
+        targets = admin.relink_targets(c, [op])
+        c.close()
+        with mock.patch.object(server.ext, "request"):
+            server._fill_relinked(targets, {("track", T1): {"id": T1, "title": "Song", "length": 1000}})
+        self.assertEqual([k for k, _i in mb._prio], ["artist", "album"])
 
 
 if __name__ == "__main__":
